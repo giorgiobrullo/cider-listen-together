@@ -302,7 +302,8 @@ pub async fn run_with_dashboard(
                         m.connection_established(peer_id.to_string(), None);
                     }
 
-                    SwarmEvent::ConnectionClosed { peer_id, .. } => {
+                    // A peer can have several connections (TCP and QUIC)
+                    SwarmEvent::ConnectionClosed { peer_id, num_established: 0, .. } => {
                         let short_id = truncate_peer_id(&peer_id.to_string());
                         info!("Peer disconnected: {}", short_id);
 

@@ -58,3 +58,7 @@ nul
 *.pfx
 *.pem
 windows-cert*
+
+# TLC
+formal/states/
+*_TTrace_*

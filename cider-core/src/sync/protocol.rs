@@ -37,7 +37,7 @@ pub struct PlaybackInfo {
     pub is_playing: bool,
     /// Current position in milliseconds
     pub position_ms: u64,
-    /// Timestamp when this state was captured (monotonic clock)
+    /// Timestamp when this state was captured (Unix time in ms, on the host's clock)
     pub timestamp_ms: u64,
 }
 
@@ -52,6 +52,9 @@ pub enum SyncMessage {
         participants: Vec<Participant>,
         current_track: Option<TrackInfo>,
         playback: PlaybackInfo,
+        /// Number of host transfers so far (absent in 1.2.0 and older)
+        #[serde(default)]
+        term: u64,
     },
 
     /// Request to join a room
@@ -71,7 +74,12 @@ pub enum SyncMessage {
     ParticipantLeft { peer_id: String },
 
     /// Host is transferring control to another peer
-    TransferHost { new_host_peer_id: String },
+    TransferHost {
+        new_host_peer_id: String,
+        /// Term that starts with this transfer; `0` when sent by 1.2.0 or older
+        #[serde(default)]
+        term: u64,
+    },
 
     // === Playback Commands (from host) ===
     /// Start or resume playback
@@ -120,19 +128,4 @@ pub enum SyncMessage {
         song_id: String,
         requested_by: String,
     },
-}
-
-impl SyncMessage {
-    /// Check if this is a playback command that requires host privileges
-    pub fn requires_host(&self) -> bool {
-        matches!(
-            self,
-            SyncMessage::Play { .. }
-                | SyncMessage::Pause { .. }
-                | SyncMessage::Seek { .. }
-                | SyncMessage::TrackChange { .. }
-                | SyncMessage::TransferHost { .. }
-                | SyncMessage::QueueUpdate { .. }
-        )
-    }
 }

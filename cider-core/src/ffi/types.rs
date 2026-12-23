@@ -1,7 +1,10 @@
 //! FFI types exposed via uniffi
 
 use crate::seek_calibrator::CalibrationSample as InternalCalibrationSample;
-use crate::sync::{Participant as InternalParticipant, PlaybackInfo, RoomState as InternalRoomState, TrackInfo as InternalTrackInfo};
+use crate::sync::{
+    Participant as InternalParticipant, PlaybackInfo, RoomState as InternalRoomState,
+    TrackInfo as InternalTrackInfo,
+};
 
 /// Error types exposed via FFI
 #[derive(Debug, thiserror::Error, uniffi::Error)]
@@ -54,8 +57,8 @@ impl From<InternalTrackInfo> for TrackInfo {
     }
 }
 
-impl From<&crate::cider::NowPlaying> for TrackInfo {
-    fn from(np: &crate::cider::NowPlaying) -> Self {
+impl From<&cider_api::NowPlaying> for TrackInfo {
+    fn from(np: &cider_api::NowPlaying) -> Self {
         Self {
             song_id: np.song_id().unwrap_or("").to_string(),
             name: np.name.clone(),
@@ -142,7 +145,11 @@ impl From<&InternalRoomState> for RoomState {
             room_code: r.room_code.clone(),
             local_peer_id: r.local_peer_id.clone(),
             host_peer_id: r.host_peer_id.clone(),
-            participants: r.participant_list().into_iter().map(Participant::from).collect(),
+            participants: r
+                .participant_list()
+                .into_iter()
+                .map(Participant::from)
+                .collect(),
             current_track: r.current_track.as_ref().map(|t| TrackInfo::from(t.clone())),
             playback: PlaybackState::from(&r.playback),
             queue: r.queue.iter().map(|t| TrackInfo::from(t.clone())).collect(),

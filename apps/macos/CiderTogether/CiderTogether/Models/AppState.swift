@@ -9,6 +9,7 @@ class AppState: ObservableObject {
     @Published var viewState: ViewState = .home
     @Published var ciderConnected: Bool = false
     @Published var isCheckingConnection: Bool = false
+    @Published var isRequestingAccess: Bool = false  // Waiting for the user to answer Cider's prompt
     @Published var roomState: RoomState? = nil
     @Published var nowPlaying: TrackInfo? = nil
     @Published var playback: PlaybackState? = nil
@@ -89,6 +90,34 @@ class AppState: ObservableObject {
         connectionError = nil  // Clear error when token changes
     }
 
+    /// Get a token through Cider's own approval prompt (Cider 4)
+    func requestCiderAccess() async {
+        guard !isRequestingAccess else { return }
+        isRequestingAccess = true
+        connectionError = nil
+
+        let result: Result<String, CoreError> = await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async { [session] in
+                do {
+                    continuation.resume(returning: .success(try session.requestCiderToken()))
+                } catch let error as CoreError {
+                    continuation.resume(returning: .failure(error))
+                } catch {
+                    continuation.resume(returning: .failure(.CiderNotReachable))
+                }
+            }
+        }
+
+        isRequestingAccess = false
+        switch result {
+        case .success(let token):
+            apiToken = token
+            await checkCiderConnection()
+        case .failure(let error):
+            connectionError = connectionErrorMessage(for: error)
+        }
+    }
+
     // MARK: - Cider Connection
 
     func checkCiderConnection(showError: Bool = true) async {
@@ -127,7 +156,10 @@ class AppState: ObservableObject {
             if showError {
                 self.connectionError = connectionErrorMessage(for: error)
             }
-            stopPolling()
+            // In a room, keep trying: Cider may just be restarting
+            if !isInRoom {
+                stopPolling()
+            }
         }
 
         isCheckingConnection = false

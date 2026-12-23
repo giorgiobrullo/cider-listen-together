@@ -75,7 +75,10 @@ impl SignalingClient {
 
         let body = serde_json::to_string(&msg).map_err(|e| e.to_string())?;
 
-        info!("Signaling: Publishing room {} (topic: {}) to ntfy.sh", room_code, topic);
+        info!(
+            "Signaling: Publishing room {} (topic: {}) to ntfy.sh",
+            room_code, topic
+        );
 
         self.client
             .post(&url)
@@ -130,7 +133,11 @@ impl SignalingClient {
         }
 
         if !messages.is_empty() {
-            info!("Signaling: Found {} peers in room {}", messages.len(), room_code);
+            info!(
+                "Signaling: Found {} peers in room {}",
+                messages.len(),
+                room_code
+            );
         }
 
         Ok(messages)

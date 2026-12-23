@@ -588,6 +588,13 @@ public protocol SessionProtocol: AnyObject, Sendable {
     func leaveRoom() throws 
     
     /**
+     * Ask the user for access with Cider's own prompt and use the token.
+     * Needs Cider 4. Blocks until the prompt is answered, 30 seconds at most.
+     * Returns the token, so that the app can store it.
+     */
+    func requestCiderToken() throws  -> String
+    
+    /**
      * Request adding a song to the shared queue.
      * If host, adds directly to Cider's queue via play_later.
      * If listener, sends a QueueAdd request to the host.
@@ -843,6 +850,19 @@ open func leaveRoom()throws   {try rustCallWithError(FfiConverterTypeCoreError_l
             self.uniffiCloneHandle(),$0
     )
 }
+}
+    
+    /**
+     * Ask the user for access with Cider's own prompt and use the token.
+     * Needs Cider 4. Blocks until the prompt is answered, 30 seconds at most.
+     * Returns the token, so that the app can store it.
+     */
+open func requestCiderToken()throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeCoreError_lift) {
+    uniffi_cider_core_fn_method_session_request_cider_token(
+            self.uniffiCloneHandle(),$0
+    )
+})
 }
     
     /**
@@ -2264,6 +2284,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cider_core_checksum_method_session_leave_room() != 60146) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_cider_core_checksum_method_session_request_cider_token() != 57436) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_cider_core_checksum_method_session_request_queue_add() != 28992) {

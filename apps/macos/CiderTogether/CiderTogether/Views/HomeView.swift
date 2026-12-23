@@ -129,6 +129,26 @@ struct HomeView: View {
                         .frame(maxWidth: 260)
                 }
 
+                Button {
+                    Task {
+                        await appState.requestCiderAccess()
+                        tokenInput = appState.apiToken
+                    }
+                } label: {
+                    Text(appState.isRequestingAccess ? "Approve in Cider…" : "Connect with Cider")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.glassProminent)
+                .controlSize(.large)
+                .frame(maxWidth: 260)
+                .disabled(appState.isRequestingAccess)
+
+                Text("Cider 4 asks you to approve. On older versions, paste a token below.")
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 260)
+
                 // Setup fields
                 VStack(alignment: .leading, spacing: 12) {
                     VStack(alignment: .leading, spacing: 4) {
@@ -160,10 +180,10 @@ struct HomeView: View {
                         await appState.checkCiderConnection()
                     }
                 } label: {
-                    Text("Connect")
+                    Text("Connect with Token")
                         .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.glassProminent)
+                .buttonStyle(.glass)
                 .controlSize(.large)
                 .frame(maxWidth: 260)
 

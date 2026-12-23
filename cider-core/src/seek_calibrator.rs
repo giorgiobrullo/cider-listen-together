@@ -108,7 +108,9 @@ impl SeekCalibrator {
         self.awaiting_measurement = false;
 
         // Calculate ideal offset for this measurement
-        let ideal_offset = self.offset_ms - drift_ms as f64;
+        // One wild value must not drag the offset to its limit
+        let bounded = drift_ms.clamp(-MAX_CALIBRATION_DRIFT_MS, MAX_CALIBRATION_DRIFT_MS);
+        let ideal_offset = self.offset_ms - bounded as f64;
 
         // Determine alpha based on drift magnitude
         // Large drifts (outliers) get much smaller weight - we learn slowly from them
@@ -134,7 +136,9 @@ impl SeekCalibrator {
         self.offset_ms = alpha * ideal_offset + (1.0 - alpha) * self.offset_ms;
 
         // Clamp to bounds
-        self.offset_ms = self.offset_ms.clamp(MIN_SEEK_OFFSET_MS as f64, MAX_SEEK_OFFSET_MS as f64);
+        self.offset_ms = self
+            .offset_ms
+            .clamp(MIN_SEEK_OFFSET_MS as f64, MAX_SEEK_OFFSET_MS as f64);
 
         // Record sample (mark outliers as "rejected" meaning damped weight)
         self.record_sample(CalibrationSample {
@@ -284,6 +288,14 @@ mod tests {
     }
 
     #[test]
+    fn one_outlier_changes_little() {
+        let mut calibrator = SeekCalibrator::new();
+        calibrator.mark_seek_performed();
+        calibrator.measure_if_pending(-139_214);
+        assert!(calibrator.offset_ms() < DEFAULT_SEEK_OFFSET_MS + 100);
+    }
+
+    #[test]
     fn test_convergence() {
         let mut calibrator = SeekCalibrator::new();
 
@@ -302,6 +314,10 @@ mod tests {
 
         // Should converge close to 700ms
         let offset = calibrator.offset_ms();
-        assert!(offset >= 650 && offset <= 750, "Expected ~700ms, got {}ms", offset);
+        assert!(
+            offset >= 650 && offset <= 750,
+            "Expected ~700ms, got {}ms",
+            offset
+        );
     }
 }

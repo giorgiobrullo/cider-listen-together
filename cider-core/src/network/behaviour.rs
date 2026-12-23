@@ -8,11 +8,13 @@
 
 use futures::StreamExt;
 use libp2p::{
-    dcutr, gossipsub, identify, identity, kad, mdns, noise, ping, relay, swarm::NetworkBehaviour,
-    swarm::SwarmEvent, tcp, yamux, Multiaddr, PeerId, StreamProtocol, Swarm,
+    dcutr, gossipsub, identify, identity, kad, mdns, noise, ping, relay,
+    swarm::behaviour::toggle::Toggle, swarm::NetworkBehaviour, swarm::SwarmEvent, tcp, yamux,
+    Multiaddr, PeerId, StreamProtocol, Swarm,
 };
 use std::collections::HashSet;
-use std::time::Duration;
+use std::sync::{Arc, RwLock};
+use std::time::{Duration, Instant};
 use thiserror::Error;
 use tokio::sync::mpsc;
 use tracing::{debug, info, warn};
@@ -36,6 +38,13 @@ const DEFAULT_BOOTSTRAP_NODES: &[&str] = &[
     "/ip4/128.199.219.111/udp/4001/quic-v1/p2p/QmQCU2EcMqAqQPR2i9bChDtGNJchTbq5TbXJJ16u19uLTa",
 ];
 
+/// How often to check on the relay and the signaling entry
+const MAINTENANCE_INTERVAL: Duration = Duration::from_secs(30);
+
+/// Joiners only look at the last 5 minutes of signaling messages, so the
+/// room has to be announced again before that
+const REANNOUNCE_INTERVAL: Duration = Duration::from_secs(240);
+
 /// Default signaling server URL (ntfy.sh)
 const DEFAULT_SIGNALING_URL: &str = "https://ntfy.sh";
 
@@ -51,6 +60,8 @@ pub struct NetworkConfig {
     pub enable_mdns: bool,
     /// Whether to enable DHT for internet discovery
     pub enable_dht: bool,
+    /// Only listen on 127.0.0.1 (for tests)
+    pub loopback_only: bool,
 }
 
 impl Default for NetworkConfig {
@@ -60,6 +71,7 @@ impl Default for NetworkConfig {
             signaling_url: DEFAULT_SIGNALING_URL.to_string(),
             enable_mdns: true,
             enable_dht: true,
+            loopback_only: false,
         }
     }
 }
@@ -68,7 +80,7 @@ impl NetworkConfig {
     /// Get the effective bootstrap nodes (custom or defaults)
     pub fn get_bootstrap_nodes(&self) -> Vec<&str> {
         if self.bootstrap_nodes.is_empty() {
-            DEFAULT_BOOTSTRAP_NODES.iter().copied().collect()
+            DEFAULT_BOOTSTRAP_NODES.to_vec()
         } else {
             self.bootstrap_nodes.iter().map(|s| s.as_str()).collect()
         }
@@ -110,7 +122,7 @@ pub struct CiderBehaviour {
     /// DCUtR for hole punching (direct connections through relay)
     dcutr: dcutr::Behaviour,
     /// mDNS for local network discovery
-    mdns: mdns::tokio::Behaviour,
+    mdns: Toggle<mdns::tokio::Behaviour>,
     /// Peer identification
     identify: identify::Behaviour,
     /// Pub/sub for room messages
@@ -125,11 +137,18 @@ pub enum NetworkEvent {
     /// Network is ready (listening)
     Ready { peer_id: String },
     /// Received a sync message from a peer
-    Message { from: String, message: SyncMessage },
+    Message {
+        room_code: String,
+        /// Peer that wrote and signed the message, not the one that forwarded it
+        from: String,
+        /// Signed sequence number, strictly increasing per author
+        seq: Option<u64>,
+        message: SyncMessage,
+    },
     /// A peer subscribed to our room topic
-    PeerSubscribed { peer_id: String },
+    PeerSubscribed { room_code: String, peer_id: String },
     /// A peer unsubscribed from our room topic
-    PeerUnsubscribed { peer_id: String },
+    PeerUnsubscribed { room_code: String, peer_id: String },
     /// Current listening addresses (sent after room creation/join)
     ListeningAddresses { addresses: Vec<String> },
     /// Bootstrap/connectivity status update
@@ -156,8 +175,11 @@ pub enum NetworkCommand {
     JoinRoom { room_code: String },
     /// Leave the current room
     LeaveRoom,
-    /// Broadcast a message to the room
-    Broadcast { message: SyncMessage },
+    /// Broadcast a message to the room, if we are still in it
+    Broadcast {
+        room_code: String,
+        message: SyncMessage,
+    },
     /// Dial a peer directly by multiaddr (for manual connection)
     DialPeer { multiaddr: String },
     /// Shutdown the network
@@ -169,9 +191,15 @@ pub enum NetworkCommand {
 pub struct NetworkHandle {
     command_tx: mpsc::UnboundedSender<NetworkCommand>,
     pub local_peer_id: String,
+    listening: Arc<RwLock<Vec<String>>>,
 }
 
 impl NetworkHandle {
+    /// Addresses we currently listen on
+    pub fn listening_addresses(&self) -> Vec<String> {
+        self.listening.read().unwrap().clone()
+    }
+
     pub fn create_room(&self, room_code: &str) -> Result<(), NetworkError> {
         self.command_tx
             .send(NetworkCommand::CreateRoom {
@@ -194,9 +222,12 @@ impl NetworkHandle {
             .map_err(|_| NetworkError::Libp2p("Network task closed".to_string()))
     }
 
-    pub fn broadcast(&self, message: SyncMessage) -> Result<(), NetworkError> {
+    pub fn broadcast(&self, room_code: &str, message: SyncMessage) -> Result<(), NetworkError> {
         self.command_tx
-            .send(NetworkCommand::Broadcast { message })
+            .send(NetworkCommand::Broadcast {
+                room_code: room_code.to_string(),
+                message,
+            })
             .map_err(|_| NetworkError::Libp2p("Network task closed".to_string()))
     }
 
@@ -231,8 +262,12 @@ pub struct NetworkManager {
     room_peers: HashSet<PeerId>,
     /// Connected relay servers
     connected_relays: HashSet<PeerId>,
+    /// Relays we asked for a reservation on the current connection
+    requested_relays: HashSet<PeerId>,
     /// Our listening addresses (for signaling)
-    listening_addresses: Vec<String>,
+    listening: Arc<RwLock<Vec<String>>>,
+    /// When we last announced our addresses for signaling
+    last_announce: Instant,
     /// Connected bootstrap node peer IDs
     connected_bootstrap_peers: HashSet<PeerId>,
     /// Expected bootstrap peer IDs (extracted from config)
@@ -284,7 +319,9 @@ impl NetworkManager {
             room_code: None,
             room_peers: HashSet::new(),
             connected_relays: HashSet::new(),
-            listening_addresses: Vec::new(),
+            requested_relays: HashSet::new(),
+            listening: Arc::default(),
+            last_announce: Instant::now(),
             connected_bootstrap_peers: HashSet::new(),
             expected_bootstrap_peers,
             dht_bootstrapped: false,
@@ -318,6 +355,7 @@ impl NetworkManager {
         let handle = NetworkHandle {
             command_tx,
             local_peer_id: local_peer_id.clone(),
+            listening: Arc::clone(&self.listening),
         };
 
         // Spawn the network task
@@ -341,6 +379,8 @@ impl NetworkManager {
             .iter()
             .map(|s| s.to_string())
             .collect();
+
+        let enable_mdns = self.config.enable_mdns;
 
         let swarm = libp2p::SwarmBuilder::with_existing_identity(self.keypair.clone())
             .with_tokio()
@@ -368,11 +408,16 @@ impl NetworkManager {
                 );
 
                 // mDNS for local discovery
-                let mdns = mdns::tokio::Behaviour::new(
-                    mdns::Config::default(),
-                    keypair.public().to_peer_id(),
-                )
-                .map_err(|e| e.to_string())?;
+                let mdns = enable_mdns
+                    .then(|| {
+                        mdns::tokio::Behaviour::new(
+                            mdns::Config::default(),
+                            keypair.public().to_peer_id(),
+                        )
+                    })
+                    .transpose()
+                    .map_err(|e| e.to_string())?
+                    .into();
 
                 // DCUtR for hole punching
                 let dcutr = dcutr::Behaviour::new(keypair.public().to_peer_id());
@@ -411,7 +456,8 @@ impl NetworkManager {
                 // Allow Kademlia to auto-detect mode based on whether we're publicly reachable
                 // (Server if reachable, Client if behind NAT)
                 kademlia_config.set_kbucket_inserts(kad::BucketInserts::OnConnected);
-                let mut kademlia = kad::Behaviour::with_config(local_peer_id, store, kademlia_config);
+                let mut kademlia =
+                    kad::Behaviour::with_config(local_peer_id, store, kademlia_config);
                 // Don't force server mode - let libp2p auto-detect based on connectivity
                 // kademlia.set_mode(None) is the default and enables auto-mode
 
@@ -419,7 +465,8 @@ impl NetworkManager {
                 for addr_str in &bootstrap_nodes {
                     if let Ok(addr) = addr_str.parse::<Multiaddr>() {
                         // Extract peer ID from the address
-                        if let Some(libp2p::multiaddr::Protocol::P2p(peer_id)) = addr.iter().last() {
+                        if let Some(libp2p::multiaddr::Protocol::P2p(peer_id)) = addr.iter().last()
+                        {
                             kademlia.add_address(&peer_id, addr.clone());
                         }
                     }
@@ -474,22 +521,31 @@ impl NetworkManager {
         let mut swarm = self.create_swarm()?;
 
         // Listen on TCP (for relay connections)
-        match swarm.listen_on("/ip4/0.0.0.0/tcp/0".parse().unwrap()) {
+        let ip = if self.config.loopback_only {
+            "127.0.0.1"
+        } else {
+            "0.0.0.0"
+        };
+        match swarm.listen_on(format!("/ip4/{ip}/tcp/0").parse().unwrap()) {
             Ok(id) => info!("TCP listener started: {:?}", id),
             Err(e) => warn!("Failed to listen on TCP: {:?}", e),
         }
 
         // Listen on QUIC (for direct connections)
-        match swarm.listen_on("/ip4/0.0.0.0/udp/0/quic-v1".parse().unwrap()) {
+        match swarm.listen_on(format!("/ip4/{ip}/udp/0/quic-v1").parse().unwrap()) {
             Ok(id) => info!("QUIC listener started: {:?}", id),
             Err(e) => warn!("Failed to listen on QUIC: {:?}", e),
         }
 
         // Connect to bootstrap nodes for internet connectivity
-        self.connect_to_bootstrap_nodes(&mut swarm);
+        if self.config.enable_dht {
+            self.connect_to_bootstrap_nodes(&mut swarm);
+        }
 
         // Bootstrap the Kademlia DHT
-        if let Err(e) = swarm.behaviour_mut().kademlia.bootstrap() {
+        if !self.config.enable_dht {
+            info!("DHT disabled");
+        } else if let Err(e) = swarm.behaviour_mut().kademlia.bootstrap() {
             warn!("Failed to bootstrap Kademlia DHT: {:?}", e);
         } else {
             info!("Kademlia DHT bootstrap started");
@@ -500,8 +556,15 @@ impl NetworkManager {
             peer_id: self.local_peer_id.to_string(),
         });
 
+        let mut maintenance = tokio::time::interval(MAINTENANCE_INTERVAL);
+        maintenance.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        maintenance.tick().await; // the first tick is immediate
+
         loop {
             tokio::select! {
+                _ = maintenance.tick() => {
+                    self.maintain(&mut swarm, &event_tx);
+                }
                 // Handle swarm events
                 event = swarm.select_next_some() => {
                     self.handle_swarm_event(&mut swarm, event, &event_tx);
@@ -513,45 +576,25 @@ impl NetworkManager {
                             if let Err(e) = self.create_room(&mut swarm, &room_code) {
                                 let _ = event_tx.send(NetworkEvent::Error(e.to_string()));
                             } else {
-                                // Send relay addresses for signaling (local addresses filtered out)
-                                // Note: Relay addresses may not be available yet - they'll be sent
-                                // via NewListenAddr event when the relay reservation is accepted
-                                let relay_addresses: Vec<String> = self.listening_addresses
-                                    .iter()
-                                    .filter(|a| a.contains("p2p-circuit"))
-                                    .cloned()
-                                    .collect();
-                                info!("Room created. Relay addresses available: {}", relay_addresses.len());
-                                if !relay_addresses.is_empty() {
-                                    let _ = event_tx.send(NetworkEvent::ListeningAddresses {
-                                        addresses: relay_addresses,
-                                    });
-                                }
+                                info!("Room created");
+                                self.announce_addresses(&event_tx);
                             }
                         }
                         NetworkCommand::JoinRoom { room_code } => {
                             if let Err(e) = self.join_room(&mut swarm, &room_code) {
                                 let _ = event_tx.send(NetworkEvent::Error(e.to_string()));
                             } else {
-                                // Send relay addresses for signaling (local addresses filtered out)
-                                let relay_addresses: Vec<String> = self.listening_addresses
-                                    .iter()
-                                    .filter(|a| a.contains("p2p-circuit"))
-                                    .cloned()
-                                    .collect();
-                                info!("Joining room. Relay addresses available: {}", relay_addresses.len());
-                                if !relay_addresses.is_empty() {
-                                    let _ = event_tx.send(NetworkEvent::ListeningAddresses {
-                                        addresses: relay_addresses,
-                                    });
-                                }
+                                info!("Joining room");
+                                self.announce_addresses(&event_tx);
                             }
                         }
                         NetworkCommand::LeaveRoom => {
                             let _ = self.leave_room(&mut swarm);
                         }
-                        NetworkCommand::Broadcast { message } => {
-                            if let Err(e) = self.broadcast(&mut swarm, &message) {
+                        NetworkCommand::Broadcast { room_code, message } => {
+                            if self.room_code.as_ref() != Some(&room_code) {
+                                debug!("Dropping message for a room we left");
+                            } else if let Err(e) = self.broadcast(&mut swarm, &message) {
                                 debug!("Broadcast error (may be no peers yet): {}", e);
                             }
                         }
@@ -600,25 +643,21 @@ impl NetworkManager {
                 let is_relay = full_addr.contains("p2p-circuit");
 
                 info!("Listening on {} (relay: {})", full_addr, is_relay);
-                self.listening_addresses.push(full_addr.clone());
-
-                // If we're in a room, notify about new address for signaling
-                // This is important for relay addresses which are discovered after room creation
-                if self.room_topic.is_some() {
-                    // Only send relay addresses for internet signaling (filter out local IPs)
-                    let relay_addresses: Vec<String> = self.listening_addresses
-                        .iter()
-                        .filter(|a| a.contains("p2p-circuit"))
-                        .cloned()
-                        .collect();
-
-                    if !relay_addresses.is_empty() {
-                        info!("Publishing {} relay addresses to signaling", relay_addresses.len());
-                        let _ = event_tx.send(NetworkEvent::ListeningAddresses {
-                            addresses: relay_addresses,
-                        });
+                {
+                    let mut listening = self.listening.write().unwrap();
+                    if !listening.contains(&full_addr) {
+                        listening.push(full_addr);
                     }
                 }
+
+                // Relay addresses show up only after the room was created
+                if is_relay {
+                    self.announce_addresses(event_tx);
+                }
+            }
+
+            SwarmEvent::ExpiredListenAddr { address, .. } => {
+                self.forget_address(&address);
             }
 
             // mDNS discovered peers (local network)
@@ -641,6 +680,12 @@ impl NetworkManager {
                 for (peer_id, _) in peers {
                     debug!("mDNS peer expired: {}", peer_id);
                     self.discovered_peers.remove(&peer_id);
+                    if !swarm.is_connected(&peer_id) {
+                        swarm
+                            .behaviour_mut()
+                            .gossipsub
+                            .remove_explicit_peer(&peer_id);
+                    }
                 }
             }
 
@@ -686,27 +731,40 @@ impl NetworkManager {
             SwarmEvent::Behaviour(CiderBehaviourEvent::Dcutr(dcutr::Event {
                 remote_peer_id,
                 result,
-            })) => {
-                match result {
-                    Ok(_) => info!("DCUtR hole punch succeeded with {}", remote_peer_id),
-                    Err(e) => debug!("DCUtR hole punch failed with {}: {:?}", remote_peer_id, e),
-                }
-            }
+            })) => match result {
+                Ok(_) => info!("DCUtR hole punch succeeded with {}", remote_peer_id),
+                Err(e) => debug!("DCUtR hole punch failed with {}: {:?}", remote_peer_id, e),
+            },
 
             // Gossipsub messages
-            SwarmEvent::Behaviour(CiderBehaviourEvent::Gossipsub(
-                gossipsub::Event::Message {
-                    propagation_source,
-                    message,
-                    ..
-                },
-            )) => {
-                if let Ok(sync_msg) = serde_json::from_slice::<SyncMessage>(&message.data) {
-                    debug!("Received message from {}: {:?}", propagation_source, sync_msg);
-                    let _ = event_tx.send(NetworkEvent::Message {
-                        from: propagation_source.to_string(),
-                        message: sync_msg,
-                    });
+            SwarmEvent::Behaviour(CiderBehaviourEvent::Gossipsub(gossipsub::Event::Message {
+                propagation_source,
+                message,
+                ..
+            })) => {
+                // The forwarder (`propagation_source`) says nothing about who
+                // wrote the message. `source` is covered by the signature.
+                let Some(author) = message.source else { return };
+                let (Some(topic), Some(room_code)) = (&self.room_topic, &self.room_code) else {
+                    return;
+                };
+                if message.topic != topic.hash() {
+                    return;
+                }
+                match serde_json::from_slice::<SyncMessage>(&message.data) {
+                    Ok(sync_msg) => {
+                        debug!(
+                            "Message from {} via {}: {:?}",
+                            author, propagation_source, sync_msg
+                        );
+                        let _ = event_tx.send(NetworkEvent::Message {
+                            room_code: room_code.clone(),
+                            from: author.to_string(),
+                            seq: message.sequence_number,
+                            message: sync_msg,
+                        });
+                    }
+                    Err(e) => debug!("Unknown message from {}: {}", author, e),
                 }
             }
 
@@ -719,6 +777,7 @@ impl NetworkManager {
                         info!("Peer {} subscribed to room", peer_id);
                         self.room_peers.insert(peer_id);
                         let _ = event_tx.send(NetworkEvent::PeerSubscribed {
+                            room_code: self.room_code.clone().unwrap_or_default(),
                             peer_id: peer_id.to_string(),
                         });
                     }
@@ -734,6 +793,7 @@ impl NetworkManager {
                         info!("Peer {} unsubscribed from room", peer_id);
                         self.room_peers.remove(&peer_id);
                         let _ = event_tx.send(NetworkEvent::PeerUnsubscribed {
+                            room_code: self.room_code.clone().unwrap_or_default(),
                             peer_id: peer_id.to_string(),
                         });
                     }
@@ -747,7 +807,9 @@ impl NetworkManager {
             })) => {
                 info!(
                     "Identified peer {} running {} with {} protocols",
-                    peer_id, info.protocol_version, info.protocols.len()
+                    peer_id,
+                    info.protocol_version,
+                    info.protocols.len()
                 );
 
                 // Log protocols for debugging
@@ -761,7 +823,9 @@ impl NetworkManager {
                     proto.contains("circuit") && proto.contains("relay")
                 });
 
-                if supports_relay {
+                if supports_relay && !self.requested_relays.insert(peer_id) {
+                    // Identify repeats, one reservation per connection is enough
+                } else if supports_relay {
                     info!(
                         "Peer {} supports relay protocol, requesting reservation via {} addresses",
                         peer_id,
@@ -794,12 +858,17 @@ impl NetworkManager {
                     debug!(
                         "Peer {} does not support relay (protocols: {:?})",
                         peer_id,
-                        info.protocols.iter().map(|p| p.as_ref()).collect::<Vec<_>>()
+                        info.protocols
+                            .iter()
+                            .map(|p| p.as_ref())
+                            .collect::<Vec<_>>()
                     );
                 }
             }
 
-            SwarmEvent::ConnectionEstablished { peer_id, endpoint, .. } => {
+            SwarmEvent::ConnectionEstablished {
+                peer_id, endpoint, ..
+            } => {
                 info!("Connection established with {} via {:?}", peer_id, endpoint);
                 // Add to gossipsub for mesh
                 swarm.behaviour_mut().gossipsub.add_explicit_peer(&peer_id);
@@ -812,8 +881,23 @@ impl NetworkManager {
                 }
             }
 
-            SwarmEvent::ConnectionClosed { peer_id, .. } => {
+            // One of several connections closing (e.g. relayed after a
+            // successful hole punch) does not mean the peer is gone
+            SwarmEvent::ConnectionClosed {
+                peer_id,
+                num_established: 0,
+                ..
+            } => {
                 debug!("Connection closed with {}", peer_id);
+                // Keep redialing people in our room and on our network only
+                if !self.room_peers.contains(&peer_id) && !self.discovered_peers.contains(&peer_id)
+                {
+                    swarm
+                        .behaviour_mut()
+                        .gossipsub
+                        .remove_explicit_peer(&peer_id);
+                }
+                self.requested_relays.remove(&peer_id);
                 self.room_peers.remove(&peer_id);
                 self.connected_relays.remove(&peer_id);
 
@@ -843,6 +927,9 @@ impl NetworkManager {
                 reason,
                 addresses,
             } => {
+                for address in &addresses {
+                    self.forget_address(address);
+                }
                 let addr_str = addresses
                     .iter()
                     .map(|a| a.to_string())
@@ -850,24 +937,46 @@ impl NetworkManager {
                     .join(", ");
                 match reason {
                     Ok(()) => debug!("Listener {} closed normally ({})", listener_id, addr_str),
-                    Err(e) => warn!("Listener {} closed with error: {} ({})", listener_id, e, addr_str),
+                    Err(e) => warn!(
+                        "Listener {} closed with error: {} ({})",
+                        listener_id, e, addr_str
+                    ),
                 }
             }
 
             // Kademlia DHT events
             SwarmEvent::Behaviour(CiderBehaviourEvent::Kademlia(event)) => {
                 match event {
-                    kad::Event::RoutingUpdated { peer, is_new_peer, .. } => {
-                        info!("Kademlia routing updated: peer={}, new={}", peer, is_new_peer);
+                    kad::Event::RoutingUpdated {
+                        peer, is_new_peer, ..
+                    } => {
+                        info!(
+                            "Kademlia routing updated: peer={}, new={}",
+                            peer, is_new_peer
+                        );
                     }
                     kad::Event::ModeChanged { new_mode } => {
                         info!("Kademlia mode changed to: {:?}", new_mode);
                     }
-                    kad::Event::OutboundQueryProgressed { id, result, stats, step } => {
-                        debug!("Kademlia query {:?} progressed: step={:?}, stats={:?}", id, step, stats);
+                    kad::Event::OutboundQueryProgressed {
+                        id,
+                        result,
+                        stats,
+                        step,
+                    } => {
+                        debug!(
+                            "Kademlia query {:?} progressed: step={:?}, stats={:?}",
+                            id, step, stats
+                        );
                         match result {
-                            kad::QueryResult::Bootstrap(Ok(kad::BootstrapOk { peer, num_remaining })) => {
-                                info!("Kademlia bootstrap progress: peer={}, remaining={}", peer, num_remaining);
+                            kad::QueryResult::Bootstrap(Ok(kad::BootstrapOk {
+                                peer,
+                                num_remaining,
+                            })) => {
+                                info!(
+                                    "Kademlia bootstrap progress: peer={}, remaining={}",
+                                    peer, num_remaining
+                                );
                                 if num_remaining == 0 {
                                     info!("Kademlia bootstrap complete!");
                                     self.dht_bootstrapped = true;
@@ -878,13 +987,18 @@ impl NetworkManager {
                                 warn!("Kademlia bootstrap error: {:?}", e);
                                 // Don't set dht_bootstrapped on failure - will retry
                             }
-                            kad::QueryResult::GetProviders(Ok(kad::GetProvidersOk::FoundProviders { providers, .. })) => {
+                            kad::QueryResult::GetProviders(Ok(
+                                kad::GetProvidersOk::FoundProviders { providers, .. },
+                            )) => {
                                 info!("DHT found {} providers for room", providers.len());
                                 for provider in providers {
                                     if provider != self.local_peer_id {
                                         debug!("Found room provider: {}", provider);
                                         // Add to gossipsub and try to connect
-                                        swarm.behaviour_mut().gossipsub.add_explicit_peer(&provider);
+                                        swarm
+                                            .behaviour_mut()
+                                            .gossipsub
+                                            .add_explicit_peer(&provider);
                                         // Dial the peer through known addresses
                                         if let Err(e) = swarm.dial(provider) {
                                             debug!("Failed to dial provider {}: {}", provider, e);
@@ -892,14 +1006,19 @@ impl NetworkManager {
                                     }
                                 }
                             }
-                            kad::QueryResult::GetProviders(Ok(kad::GetProvidersOk::FinishedWithNoAdditionalRecord { .. })) => {
+                            kad::QueryResult::GetProviders(Ok(
+                                kad::GetProvidersOk::FinishedWithNoAdditionalRecord { .. },
+                            )) => {
                                 debug!("DHT provider search finished");
                             }
                             kad::QueryResult::GetProviders(Err(e)) => {
                                 debug!("DHT get providers error: {:?}", e);
                             }
                             kad::QueryResult::StartProviding(Ok(kad::AddProviderOk { key })) => {
-                                info!("DHT: Now providing room {:?}", String::from_utf8_lossy(key.as_ref()));
+                                info!(
+                                    "DHT: Now providing room {:?}",
+                                    String::from_utf8_lossy(key.as_ref())
+                                );
                             }
                             kad::QueryResult::StartProviding(Err(e)) => {
                                 warn!("DHT start providing error: {:?}", e);
@@ -934,6 +1053,49 @@ impl NetworkManager {
         }
     }
 
+    /// Publish our relay addresses, so people can join over the internet.
+    /// Local addresses stay private.
+    fn announce_addresses(&mut self, event_tx: &mpsc::UnboundedSender<NetworkEvent>) {
+        if self.room_topic.is_none() {
+            return;
+        }
+        let addresses: Vec<String> = self
+            .listening
+            .read()
+            .unwrap()
+            .iter()
+            .filter(|a| a.contains("p2p-circuit"))
+            .cloned()
+            .collect();
+        if !addresses.is_empty() {
+            self.last_announce = Instant::now();
+            let _ = event_tx.send(NetworkEvent::ListeningAddresses { addresses });
+        }
+    }
+
+    fn forget_address(&self, address: &Multiaddr) {
+        let address = address.to_string();
+        self.listening
+            .write()
+            .unwrap()
+            .retain(|a| *a != address && *a != format!("{}/p2p/{}", address, self.local_peer_id));
+    }
+
+    /// Reconnect to lost relays and keep the signaling entry fresh
+    fn maintain(
+        &mut self,
+        swarm: &mut Swarm<CiderBehaviour>,
+        event_tx: &mpsc::UnboundedSender<NetworkEvent>,
+    ) {
+        if self.config.enable_dht && self.connected_bootstrap_peers.is_empty() {
+            info!("No bootstrap node connected, dialing again");
+            self.connect_to_bootstrap_nodes(swarm);
+        }
+        if self.last_announce.elapsed() > REANNOUNCE_INTERVAL {
+            self.announce_addresses(event_tx);
+        }
+    }
+
     /// Create a room and subscribe to its topic
     fn create_room(
         &mut self,
@@ -954,7 +1116,11 @@ impl NetworkManager {
 
         // Advertise this room in the DHT so others can find us
         let room_key = kad::RecordKey::new(&format!("cider-room-{}", room_code));
-        if let Err(e) = swarm.behaviour_mut().kademlia.start_providing(room_key.clone()) {
+        if let Err(e) = swarm
+            .behaviour_mut()
+            .kademlia
+            .start_providing(room_key.clone())
+        {
             warn!("Failed to start providing room in DHT: {:?}", e);
         } else {
             info!("DHT: Advertising room {} to the network", room_code);
@@ -988,7 +1154,10 @@ impl NetworkManager {
 
         // Search DHT for peers in this room
         let room_key = kad::RecordKey::new(&format!("cider-room-{}", room_code));
-        swarm.behaviour_mut().kademlia.get_providers(room_key.clone());
+        swarm
+            .behaviour_mut()
+            .kademlia
+            .get_providers(room_key.clone());
         info!("DHT: Searching for peers in room {}", room_code);
 
         // Also advertise ourselves so others can find us
@@ -1030,8 +1199,7 @@ impl NetworkManager {
     ) -> Result<(), NetworkError> {
         let topic = self.room_topic.as_ref().ok_or(NetworkError::NotInRoom)?;
 
-        let data =
-            serde_json::to_vec(message).map_err(|e| NetworkError::Libp2p(e.to_string()))?;
+        let data = serde_json::to_vec(message).map_err(|e| NetworkError::Libp2p(e.to_string()))?;
 
         swarm
             .behaviour_mut()

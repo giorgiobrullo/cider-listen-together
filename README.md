@@ -68,19 +68,24 @@ make all
 cider-listen-together/
 ├── cider-core/              # Rust core library
 │   ├── src/
-│   │   ├── cider/           # Cider API client
+│   │   ├── player.rs        # Local Cider, API v1 and v2
+│   │   ├── follower.rs      # Makes a listener's Cider follow the host
+│   │   ├── clock.rs         # Estimates the host's clock
 │   │   ├── network/         # libp2p P2P networking
 │   │   ├── sync/            # Sync protocol
 │   │   └── ffi/             # uniffi bindings
 ├── apps/
 │   ├── macos/               # SwiftUI app
 │   └── windows/             # WinUI 3 app
+├── formal/                  # TLA+ model of the room protocol
 └── Makefile                 # Build commands
 ```
 
 ## Cider API
 
-This app uses Cider's REST API on `localhost:10767`. Make sure to:
+This app uses Cider's REST API on `localhost:10767`, through the [cider-api](https://github.com/giorgiobrullo/cider-api) crate.
+
+With Cider 4 on macOS, press **Connect with Cider** and approve the request. Otherwise:
 1. Enable the API in Cider: Settings → Connectivity → Manage External Application Access
 2. Generate an API token (or disable authentication for local use)
 
@@ -114,12 +119,12 @@ All messages are JSON-serialized and sent via Gossipsub to topic `cider-room-{co
 ```rust
 pub enum SyncMessage {
     // Room Management
-    RoomState { room_code, host_peer_id, participants, current_track, playback },
+    RoomState { room_code, host_peer_id, participants, current_track, playback, term },
     JoinRequest { display_name },
     JoinResponse { accepted, room_code, reason },
     ParticipantJoined(Participant),
     ParticipantLeft { peer_id },
-    TransferHost { new_host_peer_id },
+    TransferHost { new_host_peer_id, term },
 
     // Playback (host → listeners)
     Play { track: TrackInfo, position_ms, timestamp_ms },
@@ -133,8 +138,18 @@ pub enum SyncMessage {
 
     // Periodic
     Heartbeat { track_id, playback: PlaybackInfo },
+
+    // Queue
+    QueueUpdate { queue },
+    QueueAdd { song_id, requested_by },
 }
 ```
+
+### Who is in charge
+
+Messages count by their signed author, never by the peer that forwarded them. Each host transfer starts a new *term* and is valid only if it was written by the host of the term before. Playback messages older than the last one applied are dropped, using gossipsub's signed sequence numbers.
+
+These rules are specified in TLA+ in [`formal/`](formal/) and checked exhaustively for small rooms. The same model with the rules of version 1.2.0 switched on finds an attack or a rollback within seconds.
 
 ### Playback Sync Algorithm
 
@@ -158,11 +173,13 @@ The calibrator starts at 500ms offset and converges to the actual Cider buffer l
 |-------|------|--------------|
 | **FFI** | [`ffi/session.rs`](cider-core/src/ffi/session.rs) | `Session` object exported to Swift/C# via UniFFI |
 | **FFI** | [`ffi/types.rs`](cider-core/src/ffi/types.rs) | `SessionCallback` trait for Rust→Native async events |
-| **Network** | [`network/behaviour.rs`](cider-core/src/network/behaviour.rs) | `CiderBehaviour` struct + 1000-line event loop |
+| **Network** | [`network/behaviour.rs`](cider-core/src/network/behaviour.rs) | `CiderBehaviour` struct + event loop |
 | **Network** | [`network/signaling.rs`](cider-core/src/network/signaling.rs) | ntfy.sh HTTP client for address exchange |
 | **Network** | [`network/room_code.rs`](cider-core/src/network/room_code.rs) | 8-char room code generation (Base32 Crockford) |
 | **Sync** | [`sync/protocol.rs`](cider-core/src/sync/protocol.rs) | `SyncMessage` enum definitions |
-| **Cider** | [`cider/client.rs`](cider-core/src/cider/client.rs) | Cider REST API client (localhost:10767) |
+| **Cider** | [`player.rs`](cider-core/src/player.rs) | Local Cider through API v2, or v1 on older versions |
+| **Sync** | [`follower.rs`](cider-core/src/follower.rs) | Corrects the listener's Cider when it differs from the host |
+| **Rooms** | [`ffi/room_tasks.rs`](cider-core/src/ffi/room_tasks.rs) | Background tasks of a room, tied to our role in it |
 | **Relay** | [`relay-server/src/network.rs`](relay-server/src/network.rs) | Dedicated relay server implementation |
 | **macOS** | [`AppState.swift`](apps/macos/CiderTogether/CiderTogether/Models/AppState.swift) | `@MainActor` observable state machine |
 

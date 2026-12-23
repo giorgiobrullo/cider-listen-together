@@ -16,7 +16,10 @@ path = "src/bin/uniffi-bindgen.rs"
 # Async runtime
 tokio = { version = "1", features = ["full"] }
 
-# HTTP client for Cider API
+# Cider music player API client
+cider-api = { version = "0.2.1", features = ["events"] }
+
+# HTTP client (used by signaling)
 reqwest = { version = "0.12", features = ["json"] }
 
 # Serialization
@@ -56,3 +59,6 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 futures = "0.3"
 parking_lot = "0.12"
 rand = "0.9"
+
+[dev-dependencies]
+wiremock = "0.6"
