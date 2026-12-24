@@ -8,7 +8,7 @@ use std::future::Future;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
-use tokio::sync::{watch, Notify};
+use tokio::sync::{mpsc, watch, Notify};
 use tokio::task::AbortHandle;
 use tracing::{debug, info, warn};
 
@@ -35,11 +35,15 @@ const PING_INTERVAL: Duration = Duration::from_secs(5);
 const FIRST_PINGS: u32 = 4;
 const FIRST_PING_INTERVAL: Duration = Duration::from_millis(400);
 
+const HOST_LEFT_GRACE: Duration = Duration::from_millis(1500);
 const HOST_TIMEOUT: Duration = Duration::from_secs(15);
 /// Listeners ping every 5 seconds
 const LISTENER_TIMEOUT: Duration = Duration::from_secs(25);
 
 const JOIN_TIMEOUT: Duration = Duration::from_secs(30);
+
+const MAX_QUEUE_REQUESTS: usize = 32;
+const QUEUE_REQUEST_GAP: Duration = Duration::from_millis(500);
 
 /// Gossipsub refuses messages above 64 KiB
 const MAX_QUEUE_BYTES: usize = 48 * 1024;
@@ -64,6 +68,8 @@ pub(super) struct Shared {
     pub clock: Arc<Mutex<HostClock>>,
     pub calibrator: SharedSeekCalibrator,
     pub target: watch::Sender<Target>,
+    /// Songs that listeners asked for (host)
+    queue_requests: Mutex<Option<mpsc::Sender<String>>>,
     /// Makes the host loop look at Cider right away
     pub poke: Notify,
     tasks: Mutex<Tasks>,
@@ -84,6 +90,7 @@ impl Shared {
             clock: Arc::default(),
             calibrator: crate::seek_calibrator::new_shared_calibrator(),
             target: watch::Sender::new(Target::default()),
+            queue_requests: Mutex::default(),
             poke: Notify::new(),
             tasks: Mutex::default(),
             runtime,
@@ -129,12 +136,15 @@ impl Shared {
 
     /// Send to the room we are in (or joining)
     pub fn broadcast(&self, message: SyncMessage) {
-        let code = self.room.read().unwrap().room.code().map(String::from);
-        if let Some(code) = code {
-            self.broadcast_to(&code, message);
+        let cell = self.room.read().unwrap();
+        if let Some(code) = cell.room.code() {
+            self.broadcast_to(code, message);
         }
     }
 
+    /// Whoever sends room state holds the room lock until it is sent. Messages
+    /// get their sequence number in sending order, so an old state sent after
+    /// a newer one would win.
     fn broadcast_to(&self, code: &str, message: SyncMessage) {
         if let Some(network) = self.network.read().unwrap().as_ref() {
             let _ = network.broadcast(code, message);
@@ -143,27 +153,24 @@ impl Shared {
 
     /// Host: send the participants, the track and optionally the queue
     pub fn broadcast_room_state(&self, with_queue: bool) {
-        let message = {
-            let cell = self.room.read().unwrap();
-            let Some(s) = cell.room.state().filter(|s| s.is_host()) else {
-                return;
-            };
-            let state = SyncMessage::RoomState {
+        let cell = self.room.read().unwrap();
+        let Some(s) = cell.room.state().filter(|s| s.is_host()) else {
+            return;
+        };
+        self.broadcast_to(
+            &s.room_code,
+            SyncMessage::RoomState {
                 room_code: s.room_code.clone(),
                 host_peer_id: s.host_peer_id.clone(),
                 participants: s.participant_list().into_iter().cloned().collect(),
                 current_track: s.current_track.clone(),
                 playback: s.playback.clone(),
                 term: s.term,
-            };
-            let queue = with_queue.then(|| SyncMessage::QueueUpdate {
-                queue: s.queue.clone(),
-            });
-            (state, queue)
-        };
-        self.broadcast(message.0);
-        if let Some(queue) = message.1 {
-            self.broadcast(queue);
+            },
+        );
+        if with_queue {
+            let queue = s.queue.clone();
+            self.broadcast_to(&s.room_code, SyncMessage::QueueUpdate { queue });
         }
     }
 
@@ -230,13 +237,16 @@ impl Shared {
     }
 
     /// The room is gone: stop the music and tell the user
-    pub fn end_room(&self, epoch: u64, reason: &str) {
+    pub fn end_room(self: &Arc<Self>, epoch: u64, reason: &str) {
         if let Some(was_listener) = self.close(epoch) {
             info!("Room ended: {}", reason);
             if was_listener {
-                let player = self.player();
+                let me = Arc::clone(self);
                 self.runtime.spawn(async move {
-                    let _ = player.pause().await;
+                    // Unless the user is in the next room already
+                    if !me.room.read().unwrap().room.is_busy() {
+                        let _ = me.player().pause().await;
+                    }
                 });
             }
             self.notify(|cb| cb.on_room_ended(reason.to_string()));
@@ -263,10 +273,14 @@ impl Shared {
         tasks.handles.push(self.runtime.spawn(task).abort_handle());
     }
 
-    /// Run something that has to stop when we leave the room
-    pub fn spawn_in_room(&self, task: impl Future<Output = ()> + Send + 'static) {
-        let epoch = self.room.read().unwrap().epoch;
-        self.spawn_task(epoch, task);
+    /// The host left. A transfer it made just before may still be on its way,
+    /// and would move us to a new epoch.
+    pub fn host_left(self: &Arc<Self>, epoch: u64) {
+        let me = Arc::clone(self);
+        self.spawn_task(epoch, async move {
+            tokio::time::sleep(HOST_LEFT_GRACE).await;
+            me.end_room(epoch, "Host left the room");
+        });
     }
 
     /// Start the tasks for our role in the current room
@@ -280,6 +294,9 @@ impl Shared {
         if is_host {
             self.spawn_task(epoch, Arc::clone(self).host_loop(epoch));
             self.spawn_task(epoch, Arc::clone(self).cider_events());
+            let (requests, songs) = mpsc::channel(MAX_QUEUE_REQUESTS);
+            *self.queue_requests.lock().unwrap() = Some(requests);
+            self.spawn_task(epoch, Arc::clone(self).queue_worker(songs));
         } else {
             self.calibrator.write().unwrap().reset();
             self.spawn_task(epoch, Arc::clone(self).listener_loop(epoch));
@@ -311,7 +328,8 @@ impl Shared {
                         Event::NowPlayingItemChanged(_)
                         | Event::PlaybackStateChanged(_)
                         | Event::TransitionCompleted(_)
-                        | Event::QueueChanged(_) => true,
+                        | Event::QueueChanged(_)
+                        | Event::Lagged => true,
                         Event::PlaybackTimeChanged(p) => {
                             let now = (p.current_playback_time, Instant::now());
                             let jumped = last.is_some_and(|(position, at)| {
@@ -329,6 +347,27 @@ impl Shared {
                 }
             }
             tokio::time::sleep(EVENT_RECONNECT).await;
+        }
+    }
+
+    /// A listener wants to add a song. Dropped if too many are waiting.
+    pub fn request_song(&self, song_id: String) {
+        if let Some(requests) = self.queue_requests.lock().unwrap().as_ref() {
+            if requests.try_send(song_id).is_err() {
+                warn!("Too many queue requests, dropping one");
+            }
+        }
+    }
+
+    /// Adds requested songs one by one. Cider mixes up the order of songs that
+    /// are added right after each other.
+    async fn queue_worker(self: Arc<Self>, mut songs: mpsc::Receiver<String>) {
+        while let Some(song_id) = songs.recv().await {
+            match self.player().add_to_queue(&song_id).await {
+                Ok(()) => self.poke.notify_one(),
+                Err(e) => warn!("Adding {} to the queue failed: {}", song_id, e),
+            }
+            tokio::time::sleep(QUEUE_REQUEST_GAP).await;
         }
     }
 
@@ -407,27 +446,17 @@ impl Shared {
             position_ms: status.position_ms,
             timestamp_ms: stamp,
         };
-        let updated = self.in_epoch(epoch, |s| {
-            s.update_track(status.track.clone());
-            s.update_playback(playback.clone());
-            s.room_code.clone()
-        });
-        let Some(code) = updated else { return false };
-
         let track_changed = last.is_none_or(|(l, _)| l.song_id() != status.song_id());
+        let mut messages = Vec::new();
         if track_changed {
             if let Some(track) = &status.track {
                 debug!("Track change: {}", track.name);
-                self.broadcast_to(
-                    &code,
-                    SyncMessage::TrackChange {
-                        track: track.clone(),
-                        position_ms: status.position_ms,
-                        timestamp_ms: stamp,
-                    },
-                );
+                messages.push(SyncMessage::TrackChange {
+                    track: track.clone(),
+                    position_ms: status.position_ms,
+                    timestamp_ms: stamp,
+                });
             }
-            self.notify(|cb| cb.on_track_changed(status.track.clone().map(TrackInfo::from)));
         } else if let Some((l, at)) = last {
             let expected = if l.is_playing {
                 l.position_ms + stamp.saturating_sub(*at)
@@ -437,59 +466,64 @@ impl Shared {
             if l.is_playing == status.is_playing && expected.abs_diff(status.position_ms) > JUMP_MS
             {
                 debug!("Seek to {}ms", status.position_ms);
-                self.broadcast_to(
-                    &code,
-                    SyncMessage::Seek {
-                        position_ms: status.position_ms,
-                        timestamp_ms: stamp,
-                    },
-                );
+                messages.push(SyncMessage::Seek {
+                    position_ms: status.position_ms,
+                    timestamp_ms: stamp,
+                });
             }
         }
 
         // Also the sign of life that keeps listeners in the room
-        self.broadcast_to(
-            &code,
-            SyncMessage::Heartbeat {
-                // Nobody else can play a library-only track
-                track_id: status
-                    .song_id()
-                    .filter(|id| is_shareable(id))
-                    .map(String::from),
-                playback,
-            },
-        );
-        true
+        messages.push(SyncMessage::Heartbeat {
+            // Nobody else can play a library-only track
+            track_id: status
+                .song_id()
+                .filter(|id| is_shareable(id))
+                .map(String::from),
+            playback: playback.clone(),
+        });
+
+        let sent = self.in_epoch(epoch, |s| {
+            s.update_track(status.track.clone());
+            s.update_playback(playback);
+            for message in messages {
+                self.broadcast_to(&s.room_code, message);
+            }
+        });
+        if sent.is_some() && track_changed {
+            self.notify(|cb| cb.on_track_changed(status.track.clone().map(TrackInfo::from)));
+        }
+        sent.is_some()
     }
 
     fn publish_queue(&self, epoch: u64, mut queue: Vec<crate::sync::TrackInfo>) {
         while serde_json::to_vec(&queue).map_or(0, |v| v.len()) > MAX_QUEUE_BYTES {
             queue.truncate(queue.len() * 3 / 4);
         }
-        let code = self.in_epoch(epoch, |s| {
+        debug!("Queue update: {} upcoming tracks", queue.len());
+        let sent = self.in_epoch(epoch, |s| {
             s.update_queue(queue.clone());
-            s.room_code.clone()
+            self.broadcast_to(&s.room_code, SyncMessage::QueueUpdate { queue });
         });
-        if let Some(code) = code {
-            debug!("Queue update: {} upcoming tracks", queue.len());
-            self.broadcast_to(&code, SyncMessage::QueueUpdate { queue });
+        if sent.is_some() {
             self.notify_room_state();
         }
     }
 
-    /// Announce that we handed the room over. Repeated, because whoever misses
-    /// it would time out; repeats are harmless, they carry the same term.
-    pub fn announce_transfer(self: &Arc<Self>, epoch: u64, new_host: String, term: u64) {
-        let me = Arc::clone(self);
-        self.spawn_task(epoch, async move {
-            for delay_ms in [0, 700, 2000] {
-                tokio::time::sleep(Duration::from_millis(delay_ms)).await;
-                me.broadcast(SyncMessage::TransferHost {
+    /// Announce the transfers we made. Repeated for as long as we are in the
+    /// room, for people who missed them; repeats are harmless.
+    pub fn announce_transfers(&self) {
+        let cell = self.room.read().unwrap();
+        let Some(s) = cell.room.state() else { return };
+        for (term, new_host) in s.transfers_made() {
+            self.broadcast_to(
+                &s.room_code,
+                SyncMessage::TransferHost {
                     new_host_peer_id: new_host.clone(),
-                    term,
-                });
-            }
-        });
+                    term: *term,
+                },
+            );
+        }
     }
 
     // === Listener ===
@@ -510,6 +544,7 @@ impl Shared {
             let now = current_time_ms();
             self.clock.lock().unwrap().ping_sent(now);
             self.broadcast(SyncMessage::Ping { sent_at_ms: now });
+            self.announce_transfers();
 
             sent += 1;
             tokio::time::sleep(if sent < FIRST_PINGS {

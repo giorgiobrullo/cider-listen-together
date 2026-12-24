@@ -12,8 +12,8 @@ use super::types::{current_time_ms, Participant, PlaybackState, RoomState, Track
 use crate::network::NetworkEvent;
 use crate::player::is_shareable;
 use crate::sync::{
-    Participant as InternalParticipant, PlaybackInfo, Room, RoomState as InternalRoomState,
-    SyncMessage, UNKNOWN_NAME,
+    clean_name, Participant as InternalParticipant, PlaybackInfo, Room,
+    RoomState as InternalRoomState, SyncMessage, UNKNOWN_NAME,
 };
 
 /// Handle a network event
@@ -121,7 +121,7 @@ fn handle_peer_left(shared: &Arc<Shared>, room_code: &str, peer_id: &str) {
         }
     };
     match left {
-        Some(Left::Host(epoch)) => shared.end_room(epoch, "Host left the room"),
+        Some(Left::Host(epoch)) => shared.host_left(epoch),
         Some(Left::Other { we_are_host }) => {
             info!("Peer left room: {}", peer_id);
             shared.notify(|cb| cb.on_participant_left(peer_id.to_string()));
@@ -136,11 +136,24 @@ fn handle_peer_left(shared: &Arc<Shared>, room_code: &str, peer_id: &str) {
 
 /// Handle a sync message. `from` is the verified author.
 fn handle_sync_message(shared: &Arc<Shared>, from: String, seq: Option<u64>, message: SyncMessage) {
+    // What only a host sends. A host that handed over keeps sending the rest,
+    // which must not hide from us that we missed the transfer.
+    let as_host = matches!(
+        message,
+        SyncMessage::RoomState { .. }
+            | SyncMessage::Heartbeat { .. }
+            | SyncMessage::TrackChange { .. }
+            | SyncMessage::Play { .. }
+            | SyncMessage::Pause { .. }
+            | SyncMessage::Seek { .. }
+            | SyncMessage::QueueUpdate { .. }
+            | SyncMessage::Pong { .. }
+    );
     // Everything a participant sends shows that it is still there
     let (from_host, we_are_host) = shared
         .with_state(|s| {
             let from_host = s.host_peer_id == from && !s.is_host();
-            if from_host {
+            if from_host && as_host {
                 s.touch_host();
             }
             let known = s.touch_participant(&from);
@@ -175,14 +188,7 @@ fn handle_sync_message(shared: &Arc<Shared>, from: String, seq: Option<u64>, mes
                 return;
             }
             info!("QueueAdd: {} requested by {}", song_id, from);
-            let player = shared.player();
-            let task_shared = Arc::clone(shared);
-            shared.spawn_in_room(async move {
-                match player.add_to_queue(&song_id).await {
-                    Ok(()) => task_shared.poke.notify_one(),
-                    Err(e) => warn!("QueueAdd failed: {}", e),
-                }
-            });
+            shared.request_song(song_id);
         }
 
         // === Authority ===
@@ -323,7 +329,7 @@ fn handle_join_request(shared: &Arc<Shared>, from: String, display_name: String)
         info!("Join request from {} (new: {})", from, is_new);
         s.add_participant(InternalParticipant {
             peer_id: from.clone(),
-            display_name,
+            display_name: clean_name(&display_name),
             is_host: false,
         });
         (is_new, s.participants.get(&from).map(Participant::from))
@@ -378,10 +384,11 @@ fn enter_room(
 /// A new snapshot from our host
 fn update_room(shared: &Arc<Shared>, host: &str, seq: Option<u64>, snapshot: Snapshot) {
     let introduce = shared.with_state(|s| {
+        s.catch_up(host, snapshot.term);
         if s.roster_order.accept(host, seq) {
             s.set_participants(snapshot.participants);
         }
-        (!s.is_introduced()).then(|| s.local_name.clone())
+        s.needs_introduction().then(|| s.local_name.clone())
     });
     // The host does not know us (yet, or any more)
     if let Some(Some(display_name)) = introduce {
@@ -478,7 +485,8 @@ fn follow(shared: &Arc<Shared>, host: &str, seq: Option<u64>, update: Update) {
         if !s.playback_order.accept(host, seq) {
             return None;
         }
-        let old_id = s.current_track.as_ref().map(|t| t.song_id.clone());
+        let old = s.current_track.clone();
+        let old_id = old.as_ref().map(|t| t.song_id.clone());
         let mut missing = false;
         match track {
             Track::Unchanged => {}
@@ -506,7 +514,9 @@ fn follow(shared: &Arc<Shared>, host: &str, seq: Option<u64>, update: Update) {
             position_ms,
             timestamp_ms,
         });
-        let changed = s.current_track.as_ref().map(|t| &t.song_id) != old_id.as_ref();
+        // The name of the same song can arrive later than its ID
+        let shown = |t: &crate::sync::TrackInfo| (t.song_id.clone(), t.name.clone());
+        let changed = s.current_track.as_ref().map(shown) != old.as_ref().map(shown);
         Some((
             s.current_track.clone(),
             s.playback.clone(),

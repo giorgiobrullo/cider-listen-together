@@ -13,7 +13,7 @@ use super::room_tasks::Shared;
 use super::types::*;
 use crate::network::{NetworkConfig, NetworkHandle, NetworkManager, RoomCode, SignalingClient};
 use crate::player::Player;
-use crate::sync::{PlaybackInfo, Room, RoomState as InternalRoomState, SyncMessage};
+use crate::sync::{clean_name, PlaybackInfo, Room, RoomState as InternalRoomState, SyncMessage};
 
 static TRACING_INIT: Once = Once::new();
 
@@ -169,6 +169,7 @@ impl Session {
 
     /// Create a new room (become host)
     pub fn create_room(&self, display_name: String) -> Result<String, CoreError> {
+        let display_name = clean_name(&display_name);
         let _guard = self.room_change.lock().unwrap();
         self.require_no_room()?;
         let network = self.ensure_network_running()?;
@@ -191,6 +192,7 @@ impl Session {
 
     /// Join an existing room
     pub fn join_room(&self, room_code: String, display_name: String) -> Result<(), CoreError> {
+        let display_name = clean_name(&display_name);
         let _guard = self.room_change.lock().unwrap();
         self.require_no_room()?;
         let code = RoomCode::parse(&room_code)
@@ -227,20 +229,21 @@ impl Session {
     /// Transfer host to another peer
     pub fn transfer_host(&self, peer_id: String) -> Result<(), CoreError> {
         let _guard = self.room_change.lock().unwrap();
-        let (epoch, term) = {
+        let epoch = {
             let mut cell = self.shared.room.write().unwrap();
             let state = cell.room.state_mut().ok_or(CoreError::NotInRoom)?;
             if !state.is_host() {
                 return Err(CoreError::NotHost);
             }
-            let term = state
+            state
                 .begin_transfer(&peer_id)
                 .ok_or_else(|| CoreError::NetworkError("Peer not found".to_string()))?;
             cell.epoch += 1;
-            (cell.epoch, term)
+            cell.epoch
         };
+        // Right now, in case the user leaves next
+        self.shared.announce_transfers();
         self.shared.start_role(epoch);
-        self.shared.announce_transfer(epoch, peer_id, term);
         self.shared.notify_room_state();
         Ok(())
     }
@@ -385,9 +388,13 @@ impl Session {
         Fut: Future<Output = Result<(), CiderApiError>>,
     {
         self.require_host()?;
-        self.run(f(self.shared.player())).map_err(api_error)?;
+        let result = self.run(f(self.shared.player())).map_err(api_error);
         self.shared.poke.notify_one();
-        Ok(())
+        if let Err(e) = &result {
+            // The apps call this from buttons and do not look at the result
+            self.shared.notify(|cb| cb.on_error(e.to_string()));
+        }
+        result
     }
 
     /// Ensure the network is running, start it if not. Call with `room_change` locked.

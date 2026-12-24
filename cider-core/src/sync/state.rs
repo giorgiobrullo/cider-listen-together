@@ -11,6 +11,9 @@ use super::protocol::{Participant, PlaybackInfo, TrackInfo};
 /// Name shown for a peer that has not introduced itself yet
 pub const UNKNOWN_NAME: &str = "?";
 
+/// Least time between attempts to introduce ourselves to the host
+const INTRODUCTION_GAP: Duration = Duration::from_secs(1);
+
 /// Longest display name we keep from another peer
 const MAX_NAME_CHARS: usize = 64;
 
@@ -19,6 +22,14 @@ const MAX_TERM_GAP: u64 = 8;
 
 /// Bound on buffered transfers, so a misbehaving peer cannot grow memory
 const MAX_PENDING_TRANSFERS: usize = 64;
+
+/// A name that can be shown and is not mistaken for `UNKNOWN_NAME`
+pub fn clean_name(name: &str) -> String {
+    match name.trim() {
+        "" | UNKNOWN_NAME => "Listener".to_string(),
+        name => name.chars().take(MAX_NAME_CHARS).collect(),
+    }
+}
 
 /// Drops messages that are older than one already handled.
 ///
@@ -80,6 +91,9 @@ pub struct RoomState {
     /// Transfers that arrived before the one they build on:
     /// `(author, term) -> new host`
     pending_transfers: HashMap<(String, u64), String>,
+    /// Transfers we made ourselves: `(term, new host)`, oldest first
+    transfers_made: Vec<(u64, String)>,
+    last_introduction: Option<Instant>,
 }
 
 impl RoomState {
@@ -104,6 +118,8 @@ impl RoomState {
             queue_order: SeqFilter::default(),
             last_seen: HashMap::new(),
             pending_transfers: HashMap::new(),
+            transfers_made: Vec::new(),
+            last_introduction: None,
         }
     }
 
@@ -187,6 +203,19 @@ impl RoomState {
             .is_some_and(|p| p.display_name != UNKNOWN_NAME)
     }
 
+    /// Whether to introduce ourselves now. Not more often than once a second,
+    /// because the host answers every introduction to the whole room.
+    pub fn needs_introduction(&mut self) -> bool {
+        let due = self
+            .last_introduction
+            .is_none_or(|at| at.elapsed() > INTRODUCTION_GAP);
+        if self.is_introduced() || !due {
+            return false;
+        }
+        self.last_introduction = Some(Instant::now());
+        true
+    }
+
     /// Note that a participant is alive. Returns `false` if it is not in the list.
     pub fn touch_participant(&mut self, peer_id: &str) -> bool {
         match self.last_seen.get_mut(peer_id) {
@@ -243,7 +272,26 @@ impl RoomState {
             return None;
         }
         self.set_host(new_host.to_string(), self.term + 1);
+        self.transfers_made.push((self.term, new_host.to_string()));
+        // Nobody follows a transfer that is further behind
+        if self.transfers_made.len() > MAX_TERM_GAP as usize {
+            self.transfers_made.remove(0);
+        }
         Some(self.term)
+    }
+
+    /// Transfers we made, to repeat them for people who missed one
+    pub fn transfers_made(&self) -> &[(u64, String)] {
+        &self.transfers_made
+    }
+
+    /// Our host says which term it is in. It is ahead of us if the role went
+    /// away from it and back without us noticing.
+    pub fn catch_up(&mut self, host: &str, term: u64) {
+        if host == self.host_peer_id && !self.is_host() && term > self.term {
+            self.term = term;
+            self.settle_transfers();
+        }
     }
 
     /// Handle a transfer announced by `from`. Returns `true` if the host changed.
@@ -258,6 +306,7 @@ impl RoomState {
                 return false;
             }
             self.set_host(new_host, self.term + 1);
+            self.settle_transfers();
             return true;
         }
 
@@ -270,6 +319,12 @@ impl RoomState {
         }
 
         let before = self.term;
+        self.settle_transfers();
+        self.term != before
+    }
+
+    /// Apply buffered transfers that continue from where we are
+    fn settle_transfers(&mut self) {
         while let Some(next) = self
             .pending_transfers
             .remove(&(self.host_peer_id.clone(), self.term + 1))
@@ -278,7 +333,6 @@ impl RoomState {
         }
         let current = self.term;
         self.pending_transfers.retain(|(_, t), _| *t > current);
-        self.term != before
     }
 
     /// Update playback state
@@ -398,6 +452,41 @@ mod tests {
         // "a" is host again, and its first transfer arrives a second time
         assert!(!c.accept_transfer("a", "b".into(), 1));
         assert_eq!(c.host_peer_id, "a");
+    }
+
+    #[test]
+    fn a_missed_transfer_is_made_up_for() {
+        // a -> b -> a without c noticing, then a -> d
+        let mut a = RoomState::new_as_host("ABCDEFGH".into(), "a".into(), "a".into());
+        a.add_participant(person("b"));
+        a.add_participant(person("d"));
+        a.begin_transfer("b");
+        a.accept_transfer("b", "a".into(), 2);
+        let mut c = listener("c", "a");
+        c.catch_up("b", 7); // not our host
+        assert_eq!(c.term, 0);
+        c.catch_up("a", a.term);
+        assert_eq!((c.host_peer_id.as_str(), c.term), ("a", 2));
+        a.begin_transfer("d");
+        assert_eq!(a.transfers_made(), [(1, "b".into()), (3, "d".into())]);
+        assert!(c.accept_transfer("a", "d".into(), 3));
+    }
+
+    #[test]
+    fn numbered_transfer_after_one_from_1_2_0() {
+        let mut c = listener("c", "a");
+        assert!(!c.accept_transfer("b", "d".into(), 2));
+        assert!(c.accept_transfer("a", "b".into(), 0));
+        assert_eq!((c.host_peer_id.as_str(), c.term), ("d", 2));
+    }
+
+    #[test]
+    fn names_are_cleaned() {
+        for name in ["", "  ", "?", " ? "] {
+            assert_eq!(clean_name(name), "Listener");
+        }
+        assert_eq!(clean_name(" Ada "), "Ada");
+        assert_eq!(clean_name(&"x".repeat(500)).len(), MAX_NAME_CHARS);
     }
 
     #[test]

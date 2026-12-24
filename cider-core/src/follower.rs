@@ -12,7 +12,6 @@ use tokio::sync::watch;
 use tracing::{debug, info, warn};
 
 use crate::clock::HostClock;
-use crate::ffi::current_time_ms;
 use crate::player::{is_shareable, Player, Status};
 use crate::seek_calibrator::SharedSeekCalibrator;
 
@@ -90,9 +89,8 @@ impl<M: Fn(Measurement), E: Fn(String)> Follower<M, E> {
     pub async fn run(self, mut target: watch::Receiver<Target>) {
         let mut memory = Memory::default();
         loop {
-            let t = target.borrow_and_update().clone();
-            if t.received.is_some() {
-                self.reconcile(&t, &mut memory, &target).await;
+            if target.borrow_and_update().received.is_some() {
+                self.reconcile(&mut memory, &target).await;
             }
             // `changed` returns at once if something arrived meanwhile
             if target.changed().await.is_err() {
@@ -108,11 +106,7 @@ impl<M: Fn(Measurement), E: Fn(String)> Follower<M, E> {
     /// Where the host is now, and how old the message is
     fn host_position(&self, t: &Target) -> (u64, u64) {
         let since = t.received.map(|r| r.elapsed()).unwrap_or_default();
-        let age = self
-            .clock
-            .lock()
-            .unwrap()
-            .age_ms(t.stamped_ms, current_time_ms(), since);
+        let age = self.clock.lock().unwrap().age_ms(t.stamped_ms, since);
         let position = if t.is_playing {
             t.position_ms + age
         } else {
@@ -121,7 +115,7 @@ impl<M: Fn(Measurement), E: Fn(String)> Follower<M, E> {
         (position, age)
     }
 
-    async fn reconcile(&self, t: &Target, m: &mut Memory, changes: &watch::Receiver<Target>) {
+    async fn reconcile(&self, m: &mut Memory, target: &watch::Receiver<Target>) {
         let player = self.player();
         let status = match player.status().await {
             Ok(s) => s,
@@ -130,6 +124,9 @@ impl<M: Fn(Measurement), E: Fn(String)> Follower<M, E> {
                 return;
             }
         };
+
+        // Read after waiting for Cider, which can take a while
+        let t = &target.borrow().clone();
 
         // Nothing we could play along to
         let Some(want) = t.song_id.as_deref().filter(|id| is_shareable(id)) else {
@@ -154,7 +151,7 @@ impl<M: Fn(Measurement), E: Fn(String)> Follower<M, E> {
                 debug!("Host is about to change tracks, waiting");
                 return;
             }
-            match self.load(&player, t, want, &status, m, changes).await {
+            match self.load(&player, t, want, &status, m, target).await {
                 Load::Ready => {}
                 Load::Superseded => return,
                 Load::Failed(why) => {
@@ -167,6 +164,11 @@ impl<M: Fn(Measurement), E: Fn(String)> Follower<M, E> {
                     let _ = player.pause().await;
                     return;
                 }
+            }
+            // The host may have paused or moved within the song meanwhile
+            let t = &target.borrow().clone();
+            if t.song_id.as_deref() != Some(want) {
+                return;
             }
             m.failed = None;
             m.done_command = t.command;

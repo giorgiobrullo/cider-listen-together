@@ -424,6 +424,48 @@ fn transfer_keeps_the_room_going() {
 }
 
 #[test]
+fn a_host_can_hand_over_and_leave_at_once() {
+    let users = [
+        User::new("Ada", true),
+        User::new("Bob", true),
+        User::new("?", true),
+    ];
+    let [a, b, c] = &users;
+    a.sim(|s| s.start("1"));
+    let code = a.host();
+    b.join(&code, a);
+    c.join(&code, a);
+    connect(&c.network(), &b.network());
+    wait("everybody", 10, || {
+        users
+            .iter()
+            .all(|u| u.names() == ["Ada", "Bob", "Listener"])
+    });
+    a.session.transfer_host(b.id()).unwrap();
+    a.session.leave_room().unwrap();
+    wait("the new host", 5, || {
+        b.session.is_host()
+            && c.session
+                .get_room_state()
+                .is_some_and(|s| s.host_peer_id == b.id())
+    });
+    b.sim(|s| s.start("2"));
+    wait("the new host's song", 8, || c.follows(b));
+    sleep(3);
+    assert!(b.session.is_in_room() && c.session.is_in_room());
+    assert!(b.ui.lock().unwrap().ended.is_empty());
+
+    // Many requests at once keep their order, and a flood has a limit
+    for n in 100..200 {
+        c.session.request_queue_add(n.to_string()).unwrap();
+    }
+    wait("some songs", 10, || b.sim(|s| s.queue.len() >= 5));
+    b.sim(|s| assert_eq!(s.queue[..5], ["100", "101", "102", "103", "104"]));
+    sleep(18);
+    b.sim(|s| assert!(s.queue.len() < 40, "{} songs", s.queue.len()));
+}
+
+#[test]
 fn a_room_that_ended_can_be_followed_by_another() {
     let (a, b) = (User::new("Ada", true), User::new("Bob", true));
     a.sim(|s| s.start("1"));

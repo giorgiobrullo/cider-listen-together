@@ -7,12 +7,13 @@
 //! - DCUtR for hole punching (direct connections through NAT)
 
 use futures::StreamExt;
+use libp2p::core::transport::ListenerId;
 use libp2p::{
     dcutr, gossipsub, identify, identity, kad, mdns, noise, ping, relay,
     swarm::behaviour::toggle::Toggle, swarm::NetworkBehaviour, swarm::SwarmEvent, tcp, yamux,
     Multiaddr, PeerId, StreamProtocol, Swarm,
 };
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 use thiserror::Error;
@@ -262,8 +263,10 @@ pub struct NetworkManager {
     room_peers: HashSet<PeerId>,
     /// Connected relay servers
     connected_relays: HashSet<PeerId>,
-    /// Relays we asked for a reservation on the current connection
-    requested_relays: HashSet<PeerId>,
+    /// Peers we are connected to that can relay for us, and their addresses
+    relays: HashMap<PeerId, Vec<Multiaddr>>,
+    /// Requested or active reservations
+    relay_listeners: HashMap<ListenerId, PeerId>,
     /// Our listening addresses (for signaling)
     listening: Arc<RwLock<Vec<String>>>,
     /// When we last announced our addresses for signaling
@@ -319,7 +322,8 @@ impl NetworkManager {
             room_code: None,
             room_peers: HashSet::new(),
             connected_relays: HashSet::new(),
-            requested_relays: HashSet::new(),
+            relays: HashMap::new(),
+            relay_listeners: HashMap::new(),
             listening: Arc::default(),
             last_announce: Instant::now(),
             connected_bootstrap_peers: HashSet::new(),
@@ -823,37 +827,19 @@ impl NetworkManager {
                     proto.contains("circuit") && proto.contains("relay")
                 });
 
-                if supports_relay && !self.requested_relays.insert(peer_id) {
-                    // Identify repeats, one reservation per connection is enough
-                } else if supports_relay {
-                    info!(
-                        "Peer {} supports relay protocol, requesting reservation via {} addresses",
-                        peer_id,
-                        info.listen_addrs.len()
-                    );
-
-                    // Request relay reservation through each non-localhost address
-                    // The server should advertise its public IP via add_external_address()
-                    for addr in &info.listen_addrs {
-                        let addr_str = addr.to_string();
-
-                        // Skip localhost - can't be used for relay
-                        if addr_str.contains("127.0.0.1") || addr_str.contains("/ip6/::1/") {
-                            continue;
-                        }
-
-                        // Build relay address: /ip4/.../tcp/.../p2p/RELAY_ID/p2p-circuit
-                        let relay_addr = addr
-                            .clone()
-                            .with(libp2p::multiaddr::Protocol::P2p(peer_id))
-                            .with(libp2p::multiaddr::Protocol::P2pCircuit);
-
-                        info!("Requesting relay listen on: {}", relay_addr);
-                        match swarm.listen_on(relay_addr.clone()) {
-                            Ok(id) => info!("Relay listen request accepted, listener id: {:?}", id),
-                            Err(e) => warn!("Failed to listen on relay {}: {}", relay_addr, e),
-                        }
-                    }
+                if supports_relay {
+                    // Skip localhost - can't be used for relay
+                    let addresses = info
+                        .listen_addrs
+                        .into_iter()
+                        .filter(|a| {
+                            let a = a.to_string();
+                            !a.contains("127.0.0.1") && !a.contains("/ip6/::1/")
+                        })
+                        .collect();
+                    self.relays.insert(peer_id, addresses);
+                    // Identify repeats, one reservation per relay is enough
+                    self.request_reservations(swarm);
                 } else {
                     debug!(
                         "Peer {} does not support relay (protocols: {:?})",
@@ -897,7 +883,7 @@ impl NetworkManager {
                         .gossipsub
                         .remove_explicit_peer(&peer_id);
                 }
-                self.requested_relays.remove(&peer_id);
+                self.relays.remove(&peer_id);
                 self.room_peers.remove(&peer_id);
                 self.connected_relays.remove(&peer_id);
 
@@ -927,6 +913,8 @@ impl NetworkManager {
                 reason,
                 addresses,
             } => {
+                // `maintain` asks again if this was the last one
+                self.relay_listeners.remove(&listener_id);
                 for address in &addresses {
                     self.forget_address(address);
                 }
@@ -1081,6 +1069,30 @@ impl NetworkManager {
             .retain(|a| *a != address && *a != format!("{}/p2p/{}", address, self.local_peer_id));
     }
 
+    /// Ask every connected relay that we have no reservation at (or that lost
+    /// it) to accept connections for us
+    fn request_reservations(&mut self, swarm: &mut Swarm<CiderBehaviour>) {
+        for (relay, addresses) in &self.relays {
+            if self.relay_listeners.values().any(|r| r == relay) {
+                continue;
+            }
+            info!("Requesting reservation at relay {}", relay);
+            for address in addresses {
+                // /ip4/.../tcp/.../p2p/RELAY_ID/p2p-circuit
+                let address = address
+                    .clone()
+                    .with(libp2p::multiaddr::Protocol::P2p(*relay))
+                    .with(libp2p::multiaddr::Protocol::P2pCircuit);
+                match swarm.listen_on(address.clone()) {
+                    Ok(id) => {
+                        self.relay_listeners.insert(id, *relay);
+                    }
+                    Err(e) => warn!("Failed to listen on relay {}: {}", address, e),
+                }
+            }
+        }
+    }
+
     /// Reconnect to lost relays and keep the signaling entry fresh
     fn maintain(
         &mut self,
@@ -1091,6 +1103,7 @@ impl NetworkManager {
             info!("No bootstrap node connected, dialing again");
             self.connect_to_bootstrap_nodes(swarm);
         }
+        self.request_reservations(swarm);
         if self.last_announce.elapsed() > REANNOUNCE_INTERVAL {
             self.announce_addresses(event_tx);
         }

@@ -8,8 +8,8 @@
 (* signed author.  `via' is the peer that forwarded the copy; gossipsub    *)
 (* reports both, and version 1.2.0 trusted the wrong one.                  *)
 (*                                                                         *)
-(* Code: cider-core/src/sync/state.rs (`accept_transfer', `accept_room_    *)
-(* state', `SeqFilter') and cider-core/src/ffi/handlers.rs.                *)
+(* Code: cider-core/src/sync/state.rs (`accept_transfer', `catch_up',      *)
+(* `SeqFilter') and cider-core/src/ffi/handlers.rs.                *)
 (***************************************************************************)
 EXTENDS Naturals, FiniteSets
 
@@ -104,6 +104,17 @@ OnTransfer(p, m, from) ==
             /\ UNCHANGED <<term, pending>>
     /\ UNCHANGED <<applied, rolled, duped, rev, net, chain>>
 
+(* The host's own RoomState tells a peer that missed transfers away from it
+   and back how far the terms are. *)
+CatchUp(p, m, from) ==
+    /\ m.type = "state" /\ host[p] # p
+    /\ PinHost /\ UseTerms /\ from = host[p] /\ m.to = host[p] /\ m.n > term[p]
+    /\ LET s == Settle(host[p], m.n, pending[p])
+       IN /\ host' = [host EXCEPT ![p] = s.host]
+          /\ term' = [term EXCEPT ![p] = s.term]
+          /\ pending' = [pending EXCEPT ![p] = {x \in @ : x.n > s.term}]
+    /\ UNCHANGED <<applied, rolled, duped, rev, net, chain>>
+
 (* A RoomState only ever changes the host in 1.2.0. *)
 OnState(p, m, from) ==
     /\ m.type = "state" /\ host[p] # p
@@ -120,7 +131,8 @@ OnPlay(p, m, from) ==
     /\ UNCHANGED <<host, term, pending, rev, net, chain>>
 
 Receive(p) == \E m \in net : m.src # p /\ \E from \in Authors(m) :
-                 OnTransfer(p, m, from) \/ OnState(p, m, from) \/ OnPlay(p, m, from)
+                 OnTransfer(p, m, from) \/ OnState(p, m, from)
+                 \/ CatchUp(p, m, from) \/ OnPlay(p, m, from)
 
 Next == \E p \in Peers : \/ \E q \in Peers : HandOver(p, q)
                          \/ Publish(p)
