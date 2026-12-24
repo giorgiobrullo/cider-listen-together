@@ -200,12 +200,12 @@ jobs:
         id: sparkle
         if: env.SPARKLE_PRIVATE_KEY != ''
         run: |
-          # Install Sparkle tools
-          brew install --cask sparkle
+          # The tool that comes with the Sparkle package the app is built with
+          SIGN_UPDATE=apps/macos/CiderTogether/build/SourcePackages/artifacts/sparkle/Sparkle/bin/sign_update
 
           # Sign the DMG with Sparkle EdDSA key
           echo "$SPARKLE_PRIVATE_KEY" > sparkle_private_key
-          SIGN_OUTPUT=$(/opt/homebrew/Caskroom/sparkle/*/bin/sign_update CiderTogether.dmg -f sparkle_private_key)
+          SIGN_OUTPUT=$("$SIGN_UPDATE" CiderTogether.dmg -f sparkle_private_key)
           rm sparkle_private_key
 
           # Parse signature from output (format: sparkle:edSignature=XXX length=YYY)
