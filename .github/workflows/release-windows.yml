@@ -47,17 +47,20 @@ jobs:
           cargo build --release -p cider-core
           Copy-Item target/release/cider_core.dll apps/windows/CiderTogether/CiderTogether/CiderTogether/Bridge/
 
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Check that the C# bridge fits the Rust library
+        run: dotnet run --project apps/windows/BridgeTest
+
       - name: Install Visual Studio 2026 Build Tools
         shell: pwsh
         run: |
           Write-Host "Installing VS 2026 Build Tools..."
           choco install visualstudio2026buildtools --package-parameters "--add Microsoft.VisualStudio.Workload.ManagedDesktop --add Microsoft.VisualStudio.Workload.NativeDesktop --add Microsoft.VisualStudio.Component.VC.Tools.x86.x64 --add Microsoft.VisualStudio.Component.Windows11SDK.26100 --add Microsoft.NetCore.Component.SDK --includeRecommended --quiet" -y --ignore-package-exit-codes=3010
           Write-Host "VS 2026 Build Tools installation completed"
-
-      - name: Setup .NET
-        uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: '10.0.x'
 
       - name: Get version
         id: version
@@ -76,7 +79,8 @@ jobs:
           $version = "${{ steps.version.outputs.version }}"
           $manifestPath = "apps/windows/CiderTogether/CiderTogether/CiderTogether/Package.appxmanifest"
           $content = Get-Content $manifestPath -Raw
-          $content = $content -replace 'Version="[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+"', "Version=`"$version.0`""
+          # Only the app's own version, not MinVersion and MaxVersionTested
+          $content = $content -creplace '(?<=\s)Version="[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+"', "Version=`"$version.0`""
           Set-Content $manifestPath $content
 
       - name: Restore dependencies

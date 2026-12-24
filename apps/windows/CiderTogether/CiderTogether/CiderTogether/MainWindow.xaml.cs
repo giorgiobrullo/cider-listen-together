@@ -54,17 +54,7 @@ public sealed partial class MainWindow : Window
         ConfigureUpdateMenuItem();
 
         // Start connection check (fire and forget, errors are handled internally)
-        _ = Task.Run(async () =>
-        {
-            try
-            {
-                await _appState.OnAppearAsync();
-            }
-            catch
-            {
-                // Errors are handled in OnAppearAsync
-            }
-        });
+        _ = _appState.OnAppearAsync();
     }
 
     private void ConfigureWindow()
@@ -173,8 +163,46 @@ public sealed partial class MainWindow : Window
                 case nameof(AppState.RoomState):
                     _ = UpdateBackgroundArtworkAsync();
                     break;
+                case nameof(AppState.ErrorMessage):
+                    ShowErrors();
+                    break;
             }
         });
+    }
+
+    private bool _showingError;
+
+    /// <summary>
+    /// Shows errors one after the other, whichever page is open.
+    /// </summary>
+    private async void ShowErrors()
+    {
+        if (_showingError || Content?.XamlRoot == null) return;
+        _showingError = true;
+        try
+        {
+            while (_appState.ErrorMessage is { Length: > 0 } message)
+            {
+                _appState.ErrorMessage = null;
+                await new ContentDialog
+                {
+                    Title = "Error",
+                    Content = message,
+                    CloseButtonText = "OK",
+                    DefaultButton = ContentDialogButton.Close,
+                    XamlRoot = Content.XamlRoot
+                }.ShowAsync();
+            }
+        }
+        catch (Exception ex)
+        {
+            // Only one dialog can be open at a time
+            System.Diagnostics.Debug.WriteLine($"Could not show an error: {ex.Message}");
+        }
+        finally
+        {
+            _showingError = false;
+        }
     }
 
     private void NavigateToCurrentView()
@@ -212,9 +240,9 @@ public sealed partial class MainWindow : Window
     {
         // Use room state's track for listeners, local for host or when not in room
         var displayTrack = (_appState.IsInRoom && !_appState.IsHost)
-            ? _appState.RoomState?.currentTrack
+            ? _appState.RoomState?.CurrentTrack
             : _appState.NowPlaying;
-        var artworkUrl = displayTrack?.artworkUrl;
+        var artworkUrl = displayTrack?.ArtworkUrl;
 
         // Skip if same URL
         if (artworkUrl == _currentArtworkUrl)
@@ -490,7 +518,7 @@ public sealed partial class MainWindow : Window
 
     private void LeaveRoom_Click(object sender, RoutedEventArgs e)
     {
-        _appState.LeaveRoom();
+        _ = _appState.LeaveRoomAsync();
     }
 
     private void About_Click(object sender, RoutedEventArgs e)
@@ -513,9 +541,9 @@ public sealed partial class MainWindow : Window
         App.ShowDebugWindow();
     }
 
-    private void Quit_Click(object sender, RoutedEventArgs e)
+    private async void Quit_Click(object sender, RoutedEventArgs e)
     {
-        _appState.LeaveRoom();
+        await _appState.LeaveRoomAsync();
         Close();
         Application.Current.Exit();
     }

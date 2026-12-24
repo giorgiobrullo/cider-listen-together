@@ -113,6 +113,19 @@
                                MaxWidth="260"/>
                 </StackPanel>
 
+                <Button x:Name="RequestAccessButton"
+                        Content="Connect with Cider"
+                        Style="{StaticResource AccentButtonStyle}"
+                        Width="260"
+                        Click="RequestAccess_Click"/>
+
+                <TextBlock Text="Cider 4 asks you to approve. On older versions, paste a token below."
+                           Style="{StaticResource CaptionTextBlockStyle}"
+                           Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                           TextAlignment="Center"
+                           TextWrapping="Wrap"
+                           MaxWidth="260"/>
+
                 <!-- Setup Fields -->
                 <StackPanel Spacing="12" Width="260">
                     <StackPanel Spacing="4">
@@ -134,8 +147,8 @@
                     </StackPanel>
                 </StackPanel>
 
-                <Button Content="Connect"
-                        Style="{StaticResource AccentButtonStyle}"
+                <Button x:Name="ConnectButton"
+                        Content="Connect with Token"
                         Width="260"
                         Click="Connect_Click"/>
 

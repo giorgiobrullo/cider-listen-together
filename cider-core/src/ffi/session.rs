@@ -120,7 +120,7 @@ impl Session {
     /// Set custom bootstrap/relay nodes
     /// Must be called before creating/joining a room
     /// Format: "/ip4/127.0.0.1/tcp/4001/p2p/PEER_ID" or "/ip4/YOUR_IP/tcp/4001/p2p/PEER_ID"
-    /// If not set, uses default IPFS bootstrap nodes
+    /// If not set, uses our own relay
     pub fn set_bootstrap_nodes(&self, nodes: Vec<String>) {
         info!("Setting custom bootstrap nodes: {:?}", nodes);
         self.config.write().unwrap().bootstrap_nodes = nodes;

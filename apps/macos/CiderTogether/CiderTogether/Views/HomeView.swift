@@ -159,8 +159,12 @@ struct HomeView: View {
                             .textFieldStyle(.roundedBorder)
                             .onAppear { tokenInput = appState.apiToken }
                             .onChange(of: tokenInput) { _, newValue in
-                                appState.updateApiToken(newValue)
+                                // Also called when we fill the field ourselves
+                                if newValue != appState.apiToken {
+                                    appState.updateApiToken(newValue)
+                                }
                             }
+                            .disabled(appState.isRequestingAccess)
                     }
 
                     VStack(alignment: .leading, spacing: 4) {
@@ -186,6 +190,7 @@ struct HomeView: View {
                 .buttonStyle(.glass)
                 .controlSize(.large)
                 .frame(maxWidth: 260)
+                .disabled(appState.isRequestingAccess)
 
                 // Connection error
                 if let error = appState.connectionError {

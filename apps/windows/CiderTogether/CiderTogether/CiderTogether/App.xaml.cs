@@ -97,7 +97,7 @@ public partial class App : Application
         };
         leaveRoomItem.Click += (s, e) => _window?.DispatcherQueue.TryEnqueue(() =>
         {
-            AppState.LeaveRoom();
+            _ = AppState.LeaveRoomAsync();
             ShowWindow();
         });
         contextMenu.Items.Add(leaveRoomItem);
@@ -157,7 +157,7 @@ public partial class App : Application
         };
         helpItem.Click += (s, e) =>
         {
-            _ = Windows.System.Launcher.LaunchUriAsync(new Uri("https://github.com/giorgiobrullo/CiderTogether"));
+            _ = Windows.System.Launcher.LaunchUriAsync(new Uri("https://github.com/giorgiobrullo/cider-listen-together"));
         };
         contextMenu.Items.Add(helpItem);
 
@@ -180,9 +180,9 @@ public partial class App : Application
             Text = "Quit",
             Icon = new FontIcon { Glyph = "\uE8BB" }
         };
-        quitItem.Click += (s, e) => _window?.DispatcherQueue.TryEnqueue(() =>
+        quitItem.Click += (s, e) => _window?.DispatcherQueue.TryEnqueue(async () =>
         {
-            AppState.LeaveRoom();
+            await AppState.LeaveRoomAsync();
             _taskbarIcon?.Dispose();
             _window?.Close();
             Exit();
@@ -208,7 +208,7 @@ public partial class App : Application
                     if (track != null)
                     {
                         var playingStatus = AppState.IsPlaying ? "▶" : "⏸";
-                        nowPlayingItem.Text = $"{playingStatus} {track.name} - {track.artist}";
+                        nowPlayingItem.Text = $"{playingStatus} {track.Name} - {track.Artist}";
                     }
                     else
                     {

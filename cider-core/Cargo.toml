@@ -46,7 +46,7 @@ libp2p = { version = "0.56", features = [
 ] }
 
 # FFI bindings
-uniffi = { version = "0.30", features = ["cli"] }
+uniffi = { version = "0.32", features = ["cli"] }
 
 # Error handling
 thiserror = "2"

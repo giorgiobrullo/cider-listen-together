@@ -18,6 +18,7 @@ public sealed partial class JoiningView : Page
 
         // Subscribe to state changes
         _appState.PropertyChanged += AppState_PropertyChanged;
+        Unloaded += (_, _) => _appState.PropertyChanged -= AppState_PropertyChanged;
 
         // Initial update
         UpdateUIState();

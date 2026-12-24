@@ -1,4 +1,4 @@
-.PHONY: all build build-release sign swift-bindings csharp-bindings clean macos windows embed-dylib embed-dll xcode test
+.PHONY: all build build-release sign swift-bindings csharp-bindings clean macos windows embed-dylib embed-dll xcode test test-bridge
 
 # Paths - macOS
 DYLIB_SRC = target/release/libcider_core.dylib
@@ -65,12 +65,17 @@ xcode:
 
 # === Windows ===
 
-# Generate C# bindings
+# Generate C# bindings. The part after the + has to match the uniffi version in Cargo.lock:
+#   cargo install uniffi-bindgen-cs --git https://github.com/NordSecurity/uniffi-bindgen-cs --tag v0.12.1+v0.32.2
 csharp-bindings:
-	cargo run --bin uniffi-bindgen generate \
-		--library $(DLL_SRC) \
-		--language csharp \
-		--out-dir apps/windows/CiderTogether/CiderTogether/CiderTogether/Bridge
+	uniffi-bindgen-cs --library --no-format \
+		--config cider-core/uniffi.toml \
+		--out-dir apps/windows/CiderTogether/CiderTogether/CiderTogether/Bridge \
+		$(DLL_SRC)
+
+# Check that the C# bridge and the library fit together (works on any system)
+test-bridge: build-release
+	dotnet run --project apps/windows/BridgeTest
 
 # Copy DLL to Windows project
 embed-dll:

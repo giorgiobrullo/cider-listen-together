@@ -18,6 +18,7 @@ public sealed partial class HomeView : Page
 
         // Subscribe to state changes
         _appState.PropertyChanged += AppState_PropertyChanged;
+        Unloaded += (_, _) => _appState.PropertyChanged -= AppState_PropertyChanged;
 
         // Initialize UI state
         UpdateUIState();
@@ -39,6 +40,7 @@ public sealed partial class HomeView : Page
             {
                 case nameof(AppState.CiderConnected):
                 case nameof(AppState.IsCheckingConnection):
+                case nameof(AppState.IsRequestingAccess):
                 case nameof(AppState.CiderDisconnected):
                 case nameof(AppState.ConnectionError):
                     UpdateUIState();
@@ -59,6 +61,13 @@ public sealed partial class HomeView : Page
         // Update checking state
         CheckingConnectionPanel.Visibility = checking ? Visibility.Visible : Visibility.Collapsed;
         NotConnectedPanel.Visibility = checking ? Visibility.Collapsed : Visibility.Visible;
+
+        // Waiting for the approval in Cider
+        bool requesting = _appState.IsRequestingAccess;
+        RequestAccessButton.Content = requesting ? "Approve in Cider…" : "Connect with Cider";
+        RequestAccessButton.IsEnabled = !requesting;
+        ConnectButton.IsEnabled = !requesting;
+        ApiTokenBox.IsEnabled = !requesting;
 
         // Update warning banner
         CiderWarningBanner.IsOpen = _appState.CiderDisconnected;
@@ -94,6 +103,12 @@ public sealed partial class HomeView : Page
     private async void Connect_Click(object sender, RoutedEventArgs e)
     {
         await _appState.CheckCiderConnectionAsync();
+    }
+
+    private async void RequestAccess_Click(object sender, RoutedEventArgs e)
+    {
+        await _appState.RequestCiderAccessAsync();
+        ApiTokenBox.Password = _appState.ApiToken;
     }
 
     private async void RetryConnection_Click(object sender, RoutedEventArgs e)
@@ -184,6 +199,8 @@ public sealed partial class HomeView : Page
 
     private void ApiToken_PasswordChanged(object sender, RoutedEventArgs e)
     {
-        _appState.UpdateApiToken(ApiTokenBox.Password);
+        // Also raised when we fill the box ourselves
+        if (ApiTokenBox.Password != _appState.ApiToken)
+            _appState.UpdateApiToken(ApiTokenBox.Password);
     }
 }

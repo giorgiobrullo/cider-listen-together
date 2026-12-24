@@ -18,7 +18,9 @@ class AppState: ObservableObject {
     @Published var ciderDisconnected: Bool = false  // True if Cider closed while we were connected
     @Published var isPlaying: Bool = false  // Current playback state
     @Published var isHost: Bool = false  // Cached to avoid synchronous FFI calls
-    @Published var isInRoom: Bool = false  // Cached to avoid synchronous FFI calls
+    @Published var isInRoom: Bool = false {  // Cached to avoid synchronous FFI calls
+        didSet { updateActivity() }
+    }
     @Published var isInMenuBarMode: Bool = false  // Whether app is minimized to menu bar
     @Published var joiningRoomCode: String? = nil  // Room code we're trying to join (for retries)
     @Published var syncStatus: SyncStatus? = nil  // Current sync status (listeners only)
@@ -36,7 +38,9 @@ class AppState: ObservableObject {
     private var consecutiveFailures: Int = 0
     private let maxConsecutiveFailures: Int = 5
     private var hasAppeared: Bool = false
-    private var appNapActivity: NSObjectProtocol?  // Prevents App Nap when polling
+    private var roomChange: Task<Void, Never>?  // The last one asked for
+    private var joinAttempt: Int = 0
+    private var appNapActivity: NSObjectProtocol?  // Held while in a room
 
     // MARK: - View State Enum
 
@@ -63,14 +67,6 @@ class AppState: ObservableObject {
         if !apiToken.isEmpty {
             session.setCiderToken(token: apiToken)
         }
-
-        // Production relay server (TCP primary, QUIC fallback, both IPv4 and IPv6)
-        session.setBootstrapNodes(nodes: [
-            "/ip4/5.255.111.175/tcp/4001/p2p/12D3KooWRL4ypPGLrACdGbF1eHRHfZv5iht4a2zaQda12FiEm1ZX",
-            "/ip4/5.255.111.175/udp/4001/quic-v1/p2p/12D3KooWRL4ypPGLrACdGbF1eHRHfZv5iht4a2zaQda12FiEm1ZX",
-            "/ip6/2a04:52c0:116:3293::1/tcp/4001/p2p/12D3KooWRL4ypPGLrACdGbF1eHRHfZv5iht4a2zaQda12FiEm1ZX",
-            "/ip6/2a04:52c0:116:3293::1/udp/4001/quic-v1/p2p/12D3KooWRL4ypPGLrACdGbF1eHRHfZv5iht4a2zaQda12FiEm1ZX"
-        ])
     }
 
     /// Call this after the view has appeared to avoid state updates during view construction
@@ -201,6 +197,9 @@ class AppState: ObservableObject {
             if ciderDisconnected {
                 ciderDisconnected = false
             }
+            if !ciderConnected {
+                ciderConnected = true
+            }
             // Note: Host broadcast is handled by the Rust core's broadcast loop
             return true
         case .failure:
@@ -216,16 +215,21 @@ class AppState: ObservableObject {
         }
     }
 
-    private func startPolling() {
-        stopPolling()
-
-        // Disable App Nap while polling to prevent throttling in background
-        if appNapActivity == nil {
+    /// In a room, keep the Mac awake and the app out of App Nap
+    private func updateActivity() {
+        if isInRoom, appNapActivity == nil {
             appNapActivity = ProcessInfo.processInfo.beginActivity(
                 options: [.userInitiated, .idleSystemSleepDisabled],
-                reason: "Syncing with Cider"
+                reason: "Listening together"
             )
+        } else if !isInRoom, let activity = appNapActivity {
+            ProcessInfo.processInfo.endActivity(activity)
+            appNapActivity = nil
         }
+    }
+
+    private func startPolling() {
+        stopPolling()
 
         pollingTask = Task { [weak self] in
             while !Task.isCancelled {
@@ -243,38 +247,39 @@ class AppState: ObservableObject {
     private func stopPolling() {
         pollingTask?.cancel()
         pollingTask = nil
-
-        // Re-enable App Nap when not polling
-        if let activity = appNapActivity {
-            ProcessInfo.processInfo.endActivity(activity)
-            appNapActivity = nil
-        }
     }
 
     // MARK: - Room Management
+
+    /// Runs room changes one after the other, in the order they were asked for.
+    /// Returns what went wrong, if anything.
+    private func changeRoom(_ change: @escaping @Sendable (Session) throws -> Void) async -> Error? {
+        let previous = roomChange
+        let task = Task.detached { [session] () -> Error? in
+            await previous?.value
+            do {
+                try change(session)
+                return nil
+            } catch {
+                return error
+            }
+        }
+        roomChange = Task { _ = await task.value }
+        return await task.value
+    }
 
     func createRoom() {
         viewState = .creating
         let name = displayName
 
         Task {
-            let result: Result<String, Error> = await Task.detached { [session] in
-                do {
-                    let code = try session.createRoom(displayName: name)
-                    return .success(code)
-                } catch {
-                    return .failure(error)
-                }
-            }.value
-
-            switch result {
-            case .success:
+            if let error = await changeRoom({ _ = try $0.createRoom(displayName: name) }) {
+                errorMessage = "Failed to create room: \(error.localizedDescription)"
+                viewState = .home
+            } else {
                 viewState = .inRoom
                 isInRoom = true
                 isHost = true
-            case .failure(let error):
-                errorMessage = "Failed to create room: \(error.localizedDescription)"
-                viewState = .home
             }
         }
     }
@@ -282,40 +287,30 @@ class AppState: ObservableObject {
     func joinRoom(code: String) {
         viewState = .joining(.searching)
         joiningRoomCode = code
+        roomState = nil
+        joinAttempt += 1
+        let attempt = joinAttempt
         let name = displayName
 
         Task {
-            let error: Error? = await Task.detached { [session] in
-                do {
-                    try session.joinRoom(roomCode: code, displayName: name)
-                    return nil
-                } catch {
-                    return error
-                }
-            }.value
-
-            if let error {
+            // Success is handled by the onRoomStateChanged/onConnected callbacks.
+            // The viewState stays as .joining until we get a callback or timeout.
+            let error = await changeRoom { try $0.joinRoom(roomCode: code, displayName: name) }
+            if let error, attempt == joinAttempt {
                 errorMessage = "Failed to join room: \(error.localizedDescription)"
                 viewState = .home
                 joiningRoomCode = nil
             }
-            // Note: Success is handled by the onConnected/onRoomStateChanged callbacks
-            // The viewState stays as .joining until we get a callback or timeout
         }
     }
 
     func cancelJoin() {
-        // Set state first to prevent any pending callbacks from showing errors
-        viewState = .home
-        joiningRoomCode = nil
+        joinAttempt += 1
+        resetRoom()
         errorMessage = nil  // Clear any pending errors
 
-        // Leave the room (which clears the joining state on the Rust side)
-        Task {
-            _ = await Task.detached { [session] in
-                try? session.leaveRoom()
-            }.value
-        }
+        // Fails if joining has timed out, which is fine
+        Task { _ = await changeRoom { try $0.leaveRoom() } }
     }
 
     func retryJoin() {
@@ -324,41 +319,29 @@ class AppState: ObservableObject {
     }
 
     func leaveRoom() {
-        Task {
-            let error: Error? = await Task.detached { [session] in
-                do {
-                    try session.leaveRoom()
-                    return nil
-                } catch {
-                    return error
-                }
-            }.value
-
-            if let error {
-                errorMessage = "Failed to leave room: \(error.localizedDescription)"
-            } else {
-                viewState = .home
-                roomState = nil
-                isInRoom = false
-                isHost = false
-            }
-        }
+        resetRoom()
+        // Fails if the room has just ended, which is fine
+        Task { _ = await changeRoom { try $0.leaveRoom() } }
     }
 
     func transferHost(to peerId: String) {
         Task {
-            let error: Error? = await Task.detached { [session] in
-                do {
-                    try session.transferHost(peerId: peerId)
-                    return nil
-                } catch {
-                    return error
-                }
-            }.value
-
-            if let error {
+            if let error = await changeRoom({ try $0.transferHost(peerId: peerId) }) {
                 errorMessage = "Failed to transfer host: \(error.localizedDescription)"
             }
+        }
+    }
+
+    fileprivate func resetRoom() {
+        viewState = .home
+        roomState = nil
+        isInRoom = false
+        isHost = false
+        joiningRoomCode = nil
+        syncStatus = nil
+        // The menu bar icon is only there while in a room
+        if isInMenuBarMode {
+            showMainWindow()
         }
     }
 
@@ -414,8 +397,9 @@ class AppState: ObservableObject {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
                 // Find and show the main window
                 for window in NSApp.windows {
-                    // Skip status bar windows and About window
-                    if window.className == "NSStatusBarWindow" || window.title == "About Cider Together" {
+                    // Skip the menu bar panel and the smaller windows
+                    let others = ["About Cider Together", "Acknowledgments", "Debug Info"]
+                    if window.className == "NSStatusBarWindow" || !window.canBecomeMain || others.contains(window.title) {
                         continue
                     }
                     // This is our main window - make it visible
@@ -443,6 +427,9 @@ final class SessionCallbackImpl: SessionCallback, @unchecked Sendable {
     func onRoomStateChanged(state: RoomState) {
         DispatchQueue.main.async { [weak self] in
             guard let appState = self?.appState else { return }
+            // May have been sent just before we left, or before the user cancelled
+            if appState.viewState == .home { return }
+            if case .joining = appState.viewState, state.roomCode != appState.joiningRoomCode { return }
             appState.roomState = state
             appState.isInRoom = true
             appState.isHost = state.localPeerId == state.hostPeerId
@@ -487,12 +474,9 @@ final class SessionCallbackImpl: SessionCallback, @unchecked Sendable {
     func onRoomEnded(reason: String) {
         DispatchQueue.main.async { [weak self] in
             guard let appState = self?.appState else { return }
+            guard appState.roomState != nil else { return }  // We left first
             appState.errorMessage = reason
-            appState.viewState = .home
-            appState.roomState = nil
-            appState.isInRoom = false
-            appState.isHost = false
-            appState.joiningRoomCode = nil
+            appState.resetRoom()
         }
     }
 
@@ -500,12 +484,12 @@ final class SessionCallbackImpl: SessionCallback, @unchecked Sendable {
         DispatchQueue.main.async { [weak self] in
             guard let appState = self?.appState else { return }
 
-            // If we were joining and got an error, show timeout state
-            if case .joining = appState.viewState {
-                if message.contains("not found") {
+            if message.hasPrefix("Room "), message.hasSuffix(" not found") {
+                // Show the timeout view, unless it is about a join that was cancelled
+                if case .joining = appState.viewState, message.contains(appState.joiningRoomCode ?? "") {
                     appState.viewState = .joining(.timeout)
-                    return  // Don't show alert, the UI will display the timeout view
                 }
+                return
             }
 
             appState.errorMessage = message
@@ -517,7 +501,8 @@ final class SessionCallbackImpl: SessionCallback, @unchecked Sendable {
             guard let appState = self?.appState else { return }
 
             // If we were joining, transition to inRoom
-            if case .joining = appState.viewState {
+            // (the room state comes first)
+            if case .joining = appState.viewState, appState.roomState != nil {
                 appState.viewState = .inRoom
                 appState.joiningRoomCode = nil
             }
@@ -525,15 +510,8 @@ final class SessionCallbackImpl: SessionCallback, @unchecked Sendable {
     }
 
     func onDisconnected() {
-        DispatchQueue.main.async { [weak self] in
-            guard let appState = self?.appState else { return }
-            appState.viewState = .home
-            appState.roomState = nil
-            appState.isInRoom = false
-            appState.isHost = false
-            appState.joiningRoomCode = nil
-            appState.syncStatus = nil
-        }
+        // Answers our own leaveRoom. The user may be joining the next room
+        // already, so the state was reset when they asked to leave.
     }
 
     func onSyncStatus(status: SyncStatus) {

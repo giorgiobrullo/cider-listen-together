@@ -270,9 +270,10 @@ jobs:
                 <title>Version ${VERSION}</title>
                 <description><![CDATA[<h2>What's New</h2><ul>${CHANGELOG_HTML}</ul>]]></description>
                 <pubDate>${DATE}</pubDate>
-                <sparkle:version>${VERSION}</sparkle:version>
+                <!-- The build number: Sparkle compares it with CFBundleVersion -->
+                <sparkle:version>${{ github.run_number }}</sparkle:version>
                 <sparkle:shortVersionString>${VERSION}</sparkle:shortVersionString>
-                <sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion>
+                <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
                 <enclosure url="${DOWNLOAD_URL}"
                            sparkle:edSignature="${SIGNATURE}"
                            length="${FILE_SIZE}"

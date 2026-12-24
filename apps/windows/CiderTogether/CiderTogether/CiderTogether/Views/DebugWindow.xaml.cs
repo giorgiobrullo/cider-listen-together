@@ -32,6 +32,7 @@ public sealed partial class DebugWindow : Window
 
         // Subscribe to state changes
         _appState.PropertyChanged += AppState_PropertyChanged;
+        Closed += (_, _) => _appState.PropertyChanged -= AppState_PropertyChanged;
 
         // Initial update
         UpdateAllSections();
@@ -126,19 +127,19 @@ public sealed partial class DebugWindow : Window
         {
             RoomCodeLabel.Visibility = Visibility.Visible;
             RoomCodeValue.Visibility = Visibility.Visible;
-            RoomCodeValue.Text = roomState.roomCode;
+            RoomCodeValue.Text = roomState.RoomCode;
 
             ParticipantsLabel.Visibility = Visibility.Visible;
             ParticipantsValue.Visibility = Visibility.Visible;
-            ParticipantsValue.Text = roomState.participants.Length.ToString();
+            ParticipantsValue.Text = roomState.Participants.Length.ToString();
 
             LocalPeerLabel.Visibility = Visibility.Visible;
             LocalPeerValue.Visibility = Visibility.Visible;
-            LocalPeerValue.Text = TruncatePeerId(roomState.localPeerId);
+            LocalPeerValue.Text = TruncatePeerId(roomState.LocalPeerId);
 
             HostPeerLabel.Visibility = Visibility.Visible;
             HostPeerValue.Visibility = Visibility.Visible;
-            HostPeerValue.Text = TruncatePeerId(roomState.hostPeerId);
+            HostPeerValue.Text = TruncatePeerId(roomState.HostPeerId);
         }
         else
         {
@@ -177,28 +178,28 @@ public sealed partial class DebugWindow : Window
         SyncStatusHostMessage.Visibility = Visibility.Collapsed;
 
         // Drift
-        DriftValue.Text = FormatDrift(status.driftMs);
-        DriftValue.Foreground = new SolidColorBrush(GetDriftColor(status.driftMs));
+        DriftValue.Text = FormatDrift(status.DriftMs);
+        DriftValue.Foreground = new SolidColorBrush(GetDriftColor(status.DriftMs));
 
         // Latency
-        LatencyValue.Text = $"{status.latencyMs}ms";
+        LatencyValue.Text = $"{status.LatencyMs}ms";
 
         // Seek Offset
-        SeekOffsetValue.Text = $"{status.seekOffsetMs}ms";
+        SeekOffsetValue.Text = $"{status.SeekOffsetMs}ms";
 
         // Calibration
-        if (status.calibrationPending)
+        if (status.CalibrationPending)
         {
             CalibrationSection.Visibility = Visibility.Visible;
-            if (status.nextCalibrationSample.HasValue)
+            if (status.NextCalibrationSample.HasValue)
             {
                 CalibrationFormula.Text = "ideal = offset - drift";
-                var sign = status.driftMs >= 0 ? "+" : "";
-                CalibrationValue.Text = $"{status.nextCalibrationSample.Value} = {status.seekOffsetMs} - ({sign}{status.driftMs})";
+                var sign = status.DriftMs >= 0 ? "+" : "";
+                CalibrationValue.Text = $"{status.NextCalibrationSample.Value} = {status.SeekOffsetMs} - ({sign}{status.DriftMs})";
             }
             else
             {
-                CalibrationFormula.Text = $"drift |{status.driftMs}ms| > 1500ms threshold";
+                CalibrationFormula.Text = $"drift |{status.DriftMs}ms| > 1500ms threshold";
                 CalibrationValue.Text = "Sample will use damped weight (5%)";
             }
         }
@@ -208,19 +209,19 @@ public sealed partial class DebugWindow : Window
         }
 
         // Last Heartbeat
-        HeartbeatValue.Text = $"{status.elapsedMs}ms ago";
+        HeartbeatValue.Text = $"{status.ElapsedMs}ms ago";
 
         // Quality
-        var (qualityText, qualityColor) = GetQuality(status.driftMs);
+        var (qualityText, qualityColor) = GetQuality(status.DriftMs);
         QualityValue.Text = qualityText;
         QualityValue.Foreground = new SolidColorBrush(qualityColor);
         QualityIndicator.Fill = new SolidColorBrush(qualityColor);
 
         // Calibration History
-        if (status.sampleHistory.Length > 0)
+        if (status.SampleHistory.Length > 0)
         {
             CalibrationHistorySection.Visibility = Visibility.Visible;
-            UpdateCalibrationHistory(status.sampleHistory);
+            UpdateCalibrationHistory(status.SampleHistory);
         }
         else
         {
@@ -256,10 +257,10 @@ public sealed partial class DebugWindow : Window
             // Drift value
             var driftText = new TextBlock
             {
-                Text = sample.driftMs >= 0 ? $"+{sample.driftMs}" : sample.driftMs.ToString(),
+                Text = sample.DriftMs >= 0 ? $"+{sample.DriftMs}" : sample.DriftMs.ToString(),
                 FontFamily = new FontFamily("Consolas"),
                 FontSize = 11,
-                Foreground = new SolidColorBrush(sample.rejected ? Colors.Red : (sample.driftMs >= 0 ? Colors.Orange : Colors.DodgerBlue)),
+                Foreground = new SolidColorBrush(sample.Rejected ? Colors.Red : (sample.DriftMs >= 0 ? Colors.Orange : Colors.DodgerBlue)),
                 HorizontalAlignment = HorizontalAlignment.Right
             };
             Grid.SetColumn(driftText, 0);
@@ -279,10 +280,10 @@ public sealed partial class DebugWindow : Window
             // New offset
             var offsetText = new TextBlock
             {
-                Text = $"{sample.newOffsetMs}ms",
+                Text = $"{sample.NewOffsetMs}ms",
                 FontFamily = new FontFamily("Consolas"),
                 FontSize = 11,
-                Foreground = new SolidColorBrush(sample.rejected
+                Foreground = new SolidColorBrush(sample.Rejected
                     ? Windows.UI.Color.FromArgb(0x99, 0xFF, 0xFF, 0xFF)
                     : Colors.White)
             };
@@ -290,7 +291,7 @@ public sealed partial class DebugWindow : Window
             row.Children.Add(offsetText);
 
             // Damped badge
-            if (sample.rejected)
+            if (sample.Rejected)
             {
                 var dampedBadge = new Border
                 {
@@ -342,10 +343,10 @@ public sealed partial class DebugWindow : Window
         }
 
         NowPlayingSection.Visibility = Visibility.Visible;
-        TrackValue.Text = track.name;
-        ArtistValue.Text = track.artist;
-        SongIdValue.Text = track.songId;
-        PositionValue.Text = $"{track.positionMs}ms / {track.durationMs}ms";
+        TrackValue.Text = track.Name;
+        ArtistValue.Text = track.Artist;
+        SongIdValue.Text = track.SongId;
+        PositionValue.Text = $"{track.PositionMs}ms / {track.DurationMs}ms";
         PlayingValue.Text = _appState.IsPlaying ? "Yes" : "No";
     }
 

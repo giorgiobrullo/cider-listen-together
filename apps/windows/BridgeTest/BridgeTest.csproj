@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../CiderTogether/CiderTogether/CiderTogether/Bridge/cider_core.cs" />
+    <!-- Whichever of the two the release build made on this system -->
+    <None Include="../../../target/release/cider_core.dll" Condition="Exists('../../../target/release/cider_core.dll')" CopyToOutputDirectory="PreserveNewest" Link="cider_core.dll" />
+    <None Include="../../../target/release/libcider_core.dylib" Condition="Exists('../../../target/release/libcider_core.dylib')" CopyToOutputDirectory="PreserveNewest" Link="libcider_core.dylib" />
+  </ItemGroup>
+</Project>

@@ -38,12 +38,15 @@ public partial class AppState : ObservableObject
     private int _consecutiveFailures;
     private const int MaxConsecutiveFailures = 5;
     private bool _hasAppeared;
+    private Task _roomChange = Task.CompletedTask;
+    private int _joinAttempt;
 
     // Observable properties
     [ObservableProperty] private ViewState _viewState = ViewState.Home;
     [ObservableProperty] private JoiningProgress _joiningProgress = JoiningProgress.Searching;
     [ObservableProperty] private bool _ciderConnected;
     [ObservableProperty] private bool _isCheckingConnection;
+    [ObservableProperty] private bool _isRequestingAccess;
     [ObservableProperty] private RoomState? _roomState;
     [ObservableProperty] private TrackInfo? _nowPlaying;
     [ObservableProperty] private PlaybackState? _playback;
@@ -125,201 +128,212 @@ public partial class AppState : ObservableObject
 
     // Connection methods
 
+    // Everything that touches properties runs on the UI thread; only the calls
+    // into the core, which can block, run in the background.
+
     public async Task CheckCiderConnectionAsync(bool showError = true)
     {
         IsCheckingConnection = true;
         ConnectionError = null;
-        var startTime = DateTime.Now;
+        // Keep the progress ring visible for a moment
+        var minimum = Task.Delay(200);
+        string? error = null;
 
         try
         {
             await Task.Run(() => _session.CheckCiderConnection());
-
-            CiderConnected = true;
-            ConnectionError = null;
-            CiderDisconnected = false;
-            _consecutiveFailures = 0;
-
-            await FetchNowPlayingAsync();
-            StartPolling();
-        }
-        catch (CoreException.CiderNotReachable)
-        {
-            CiderConnected = false;
-            if (showError)
-                ConnectionError = "Cider is not running or not reachable";
-            StopPolling();
-        }
-        catch (CoreException.CiderApiException ex)
-        {
-            CiderConnected = false;
-            if (showError)
-                ConnectionError = ex.v1;
-            StopPolling();
-        }
-        catch (CoreException.NetworkException ex)
-        {
-            CiderConnected = false;
-            if (showError)
-                ConnectionError = $"Network error: {ex.v1}";
-            StopPolling();
         }
         catch (Exception ex)
         {
-            CiderConnected = false;
-            if (showError)
-                ConnectionError = ex.Message;
-            StopPolling();
+            error = Describe(ex);
+        }
+        await minimum;
+
+        CiderConnected = error == null;
+        if (error == null)
+        {
+            CiderDisconnected = false;
+            _consecutiveFailures = 0;
+            StartPolling();
+        }
+        else
+        {
+            if (showError) ConnectionError = error;
+            // In a room, keep trying: Cider may just be restarting
+            if (!IsInRoom) StopPolling();
+        }
+        IsCheckingConnection = false;
+    }
+
+    /// <summary>
+    /// Get a token through Cider's own approval prompt (Cider 4).
+    /// </summary>
+    public async Task RequestCiderAccessAsync()
+    {
+        if (IsRequestingAccess) return;
+        IsRequestingAccess = true;
+        ConnectionError = null;
+        try
+        {
+            ApiToken = await Task.Run(() => _session.RequestCiderToken());
+            await CheckCiderConnectionAsync();
+        }
+        catch (Exception ex)
+        {
+            ConnectionError = Describe(ex);
         }
         finally
         {
-            // Ensure loading is visible for at least 200ms
-            var elapsed = DateTime.Now - startTime;
-            if (elapsed.TotalMilliseconds < 200)
-            {
-                await Task.Delay(200 - (int)elapsed.TotalMilliseconds);
-            }
-            IsCheckingConnection = false;
+            IsRequestingAccess = false;
         }
     }
 
-    private async Task<bool> FetchNowPlayingAsync()
+    private static string Describe(Exception ex) => ex switch
     {
+        CoreException.CiderNotReachable => "Cider is not running or not reachable",
+        CoreException.CiderApiException e => e.v1,
+        CoreException.NetworkException e => e.v1,
+        CoreException.NotInRoom => "Not in a room",
+        CoreException.AlreadyInRoom => "Already in a room",
+        CoreException.NotHost => "Only the host can do that",
+        _ => ex.Message
+    };
+
+    private async Task<bool> FetchNowPlayingAsync(CancellationToken token)
+    {
+        CurrentPlayback? playback = null;
         try
         {
-            var playback = await Task.Run(() => _session.GetPlaybackState());
-
-            NowPlaying = playback.track;
-            IsPlaying = playback.isPlaying;
-            _consecutiveFailures = 0;
-
-            if (CiderDisconnected)
-                CiderDisconnected = false;
-
-            return true;
+            playback = await Task.Run(() => _session.GetPlaybackState());
         }
         catch
         {
-            _consecutiveFailures++;
-            if (_consecutiveFailures >= 3)
-                CiderDisconnected = true;
-
-            if (_consecutiveFailures >= MaxConsecutiveFailures)
-            {
-                NowPlaying = null;
-                IsPlaying = false;
-            }
-
-            return false;
+            // Counted below
         }
+        if (token.IsCancellationRequested) return false;
+
+        if (playback != null)
+        {
+            NowPlaying = playback.Track;
+            IsPlaying = playback.IsPlaying;
+            _consecutiveFailures = 0;
+            CiderDisconnected = false;
+            CiderConnected = true;
+            return true;
+        }
+
+        _consecutiveFailures++;
+        if (_consecutiveFailures >= 3)
+            CiderDisconnected = true;
+
+        if (_consecutiveFailures >= MaxConsecutiveFailures)
+        {
+            NowPlaying = null;
+            IsPlaying = false;
+        }
+        return false;
     }
 
     private void StartPolling()
     {
         StopPolling();
         _pollingCts = new CancellationTokenSource();
+        _ = PollAsync(_pollingCts.Token);
+    }
 
-        _ = Task.Run(async () =>
+    private async Task PollAsync(CancellationToken token)
+    {
+        try
         {
-            var token = _pollingCts.Token;
             while (!token.IsCancellationRequested)
             {
-                var success = await FetchNowPlayingAsync();
-                var delay = success ? 1500 : 3000;
-
-                try
-                {
-                    await Task.Delay(delay, token);
-                }
-                catch (TaskCanceledException)
-                {
-                    break;
-                }
+                var success = await FetchNowPlayingAsync(token);
+                await Task.Delay(success ? 1500 : 3000, token);
             }
-        });
+        }
+        catch (OperationCanceledException)
+        {
+            // Stopped
+        }
     }
 
     private void StopPolling()
     {
         _pollingCts?.Cancel();
-        _pollingCts?.Dispose();
         _pollingCts = null;
     }
 
     // Room management
 
-    public void CreateRoom()
+    /// <summary>
+    /// Runs room changes one after the other, in the order they were asked for.
+    /// Returns what went wrong, if anything.
+    /// </summary>
+    private Task<Exception?> ChangeRoomAsync(Action change)
+    {
+        var previous = _roomChange;
+        var next = Task.Run(async () =>
+        {
+            await previous;
+            try
+            {
+                change();
+                return null;
+            }
+            catch (Exception ex)
+            {
+                return ex;
+            }
+        });
+        _roomChange = next;
+        return next;
+    }
+
+    public async void CreateRoom()
     {
         ViewState = ViewState.Creating;
         var name = DisplayName;
 
-        _ = Task.Run(async () =>
+        var error = await ChangeRoomAsync(() => _session.CreateRoom(name));
+        if (error == null)
         {
-            try
-            {
-                var code = _session.CreateRoom(name);
-
-                _dispatcherQueue.TryEnqueue(() =>
-                {
-                    ViewState = ViewState.InRoom;
-                    IsInRoom = true;
-                    IsHost = true;
-                });
-            }
-            catch (Exception ex)
-            {
-                _dispatcherQueue.TryEnqueue(() =>
-                {
-                    ErrorMessage = $"Failed to create room: {ex.Message}";
-                    ViewState = ViewState.Home;
-                });
-            }
-        });
+            ViewState = ViewState.InRoom;
+            IsInRoom = true;
+            IsHost = true;
+        }
+        else
+        {
+            ErrorMessage = $"Failed to create room: {Describe(error)}";
+            ViewState = ViewState.Home;
+        }
     }
 
-    public void JoinRoom(string code)
+    public async void JoinRoom(string code)
     {
         ViewState = ViewState.Joining;
         JoiningProgress = JoiningProgress.Searching;
         JoiningRoomCode = code;
+        RoomState = null;
         var name = DisplayName;
+        var attempt = ++_joinAttempt;
 
-        _ = Task.Run(() =>
+        // Success is reported by callbacks (OnConnected, OnRoomStateChanged)
+        var error = await ChangeRoomAsync(() => _session.JoinRoom(code, name));
+        if (error != null && attempt == _joinAttempt)
         {
-            try
-            {
-                _session.JoinRoom(code, name);
-                // Success is handled by callbacks (OnConnected, OnRoomStateChanged)
-            }
-            catch (Exception ex)
-            {
-                _dispatcherQueue.TryEnqueue(() =>
-                {
-                    ErrorMessage = $"Failed to join room: {ex.Message}";
-                    ViewState = ViewState.Home;
-                    JoiningRoomCode = null;
-                });
-            }
-        });
+            ErrorMessage = $"Failed to join room: {Describe(error)}";
+            ViewState = ViewState.Home;
+            JoiningRoomCode = null;
+        }
     }
 
     public void CancelJoin()
     {
-        ViewState = ViewState.Home;
-        JoiningRoomCode = null;
+        _joinAttempt++;
+        ResetRoom();
         ErrorMessage = null;
-
-        _ = Task.Run(() =>
-        {
-            try
-            {
-                _session.LeaveRoom();
-            }
-            catch
-            {
-                // Ignore errors when canceling
-            }
-        });
+        // Fails if joining has timed out, which is fine
+        _ = ChangeRoomAsync(() => _session.LeaveRoom());
     }
 
     public void RetryJoin()
@@ -330,85 +344,43 @@ public partial class AppState : ObservableObject
         }
     }
 
-    public void LeaveRoom()
+    public Task LeaveRoomAsync()
     {
-        _ = Task.Run(async () =>
-        {
-            try
-            {
-                _session.LeaveRoom();
-
-                _dispatcherQueue.TryEnqueue(() =>
-                {
-                    ViewState = ViewState.Home;
-                    RoomState = null;
-                    IsInRoom = false;
-                    IsHost = false;
-                });
-            }
-            catch (Exception ex)
-            {
-                _dispatcherQueue.TryEnqueue(() =>
-                {
-                    ErrorMessage = $"Failed to leave room: {ex.Message}";
-                });
-            }
-        });
+        ResetRoom();
+        // Fails if the room has just ended, which is fine
+        return ChangeRoomAsync(() => _session.LeaveRoom());
     }
 
-    public void TransferHost(string peerId)
+    public async void TransferHost(string peerId)
+    {
+        var error = await ChangeRoomAsync(() => _session.TransferHost(peerId));
+        if (error != null)
+            ErrorMessage = $"Failed to transfer host: {Describe(error)}";
+    }
+
+    private void ResetRoom()
+    {
+        ViewState = ViewState.Home;
+        RoomState = null;
+        IsInRoom = false;
+        IsHost = false;
+        JoiningRoomCode = null;
+        SyncStatus = null;
+    }
+
+    // Playback controls. The core reports failures through OnError.
+
+    public void Play() => Control(_session.SyncPlay);
+    public void Pause() => Control(_session.SyncPause);
+    public void Next() => Control(_session.SyncNext);
+    public void Previous() => Control(_session.SyncPrevious);
+
+    private static void Control(Action command)
     {
         _ = Task.Run(() =>
         {
-            try
-            {
-                _session.TransferHost(peerId);
-            }
-            catch (Exception ex)
-            {
-                _dispatcherQueue.TryEnqueue(() =>
-                {
-                    ErrorMessage = $"Failed to transfer host: {ex.Message}";
-                });
-            }
-        });
-    }
-
-    // Playback controls
-
-    public void Play()
-    {
-        _ = Task.Run(() =>
-        {
-            try { _session.SyncPlay(); }
-            catch { /* Ignore */ }
-        });
-    }
-
-    public void Pause()
-    {
-        _ = Task.Run(() =>
-        {
-            try { _session.SyncPause(); }
-            catch { /* Ignore */ }
-        });
-    }
-
-    public void Next()
-    {
-        _ = Task.Run(() =>
-        {
-            try { _session.SyncNext(); }
-            catch { /* Ignore */ }
-        });
-    }
-
-    public void Previous()
-    {
-        _ = Task.Run(() =>
-        {
-            try { _session.SyncPrevious(); }
-            catch { /* Ignore */ }
+            try { command(); }
+            catch (CoreException) { /* Reported */ }
         });
     }
 
@@ -416,9 +388,13 @@ public partial class AppState : ObservableObject
 
     internal void HandleRoomStateChanged(RoomState state)
     {
+        // May have been sent just before we left, or before the user cancelled
+        if (ViewState == ViewState.Home) return;
+        if (ViewState == ViewState.Joining && state.RoomCode != JoiningRoomCode) return;
+
         RoomState = state;
         IsInRoom = true;
-        IsHost = state.localPeerId == state.hostPeerId;
+        IsHost = state.LocalPeerId == state.HostPeerId;
 
         if (ViewState == ViewState.Joining && JoiningProgress == JoiningProgress.Searching)
         {
@@ -429,18 +405,10 @@ public partial class AppState : ObservableObject
     internal void HandleTrackChanged(TrackInfo? track)
     {
         NowPlaying = track;
-        // Also update roomState.currentTrack for UI (like macOS does)
+        // Also update roomState.CurrentTrack for UI (like macOS does)
         if (RoomState != null)
         {
-            RoomState = new RoomState(
-                roomCode: RoomState.roomCode,
-                hostPeerId: RoomState.hostPeerId,
-                localPeerId: RoomState.localPeerId,
-                participants: RoomState.participants,
-                currentTrack: track,
-                playback: RoomState.playback,
-                queue: RoomState.queue
-            );
+            RoomState = RoomState with { CurrentTrack = track };
         }
     }
 
@@ -448,36 +416,27 @@ public partial class AppState : ObservableObject
     {
         Playback = playback;
         // Note: Do NOT update IsPlaying here - that comes from local Cider polling only
-        // Also update roomState.playback for UI (like macOS does)
+        // Also update roomState.Playback for UI (like macOS does)
         if (RoomState != null)
         {
-            RoomState = new RoomState(
-                roomCode: RoomState.roomCode,
-                hostPeerId: RoomState.hostPeerId,
-                localPeerId: RoomState.localPeerId,
-                participants: RoomState.participants,
-                currentTrack: RoomState.currentTrack,
-                playback: playback,
-                queue: RoomState.queue
-            );
+            RoomState = RoomState with { Playback = playback };
         }
     }
 
     internal void HandleRoomEnded(string reason)
     {
+        if (RoomState == null) return; // We left first
         ErrorMessage = reason;
-        ViewState = ViewState.Home;
-        RoomState = null;
-        IsInRoom = false;
-        IsHost = false;
-        JoiningRoomCode = null;
+        ResetRoom();
     }
 
     internal void HandleError(string message)
     {
-        if (ViewState == ViewState.Joining && message.Contains("not found"))
+        if (message.StartsWith("Room ") && message.EndsWith(" not found"))
         {
-            JoiningProgress = JoiningProgress.Timeout;
+            // Not if it is about a join that was cancelled
+            if (ViewState == ViewState.Joining && message.Contains(JoiningRoomCode ?? ""))
+                JoiningProgress = JoiningProgress.Timeout;
             return;
         }
 
@@ -486,7 +445,8 @@ public partial class AppState : ObservableObject
 
     internal void HandleConnected()
     {
-        if (ViewState == ViewState.Joining)
+        // The room state comes first
+        if (ViewState == ViewState.Joining && RoomState != null)
         {
             ViewState = ViewState.InRoom;
             JoiningRoomCode = null;
@@ -495,12 +455,8 @@ public partial class AppState : ObservableObject
 
     internal void HandleDisconnected()
     {
-        ViewState = ViewState.Home;
-        RoomState = null;
-        IsInRoom = false;
-        IsHost = false;
-        JoiningRoomCode = null;
-        SyncStatus = null;
+        // Answers our own LeaveRoom. The user may be joining the next room
+        // already, so the state was reset when they asked to leave.
     }
 
     internal void HandleSyncStatus(SyncStatus status)

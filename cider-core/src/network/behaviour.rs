@@ -22,21 +22,12 @@ use tracing::{debug, info, warn};
 
 use crate::sync::SyncMessage;
 
-/// Default IPFS bootstrap nodes with direct TCP/QUIC addresses
-/// Using direct IP addresses to avoid DNS resolution issues with /dnsaddr
+/// Our relay, which connects people behind routers (TCP first, then QUIC)
 const DEFAULT_BOOTSTRAP_NODES: &[&str] = &[
-    // mars.i.ipfs.io
-    "/ip4/104.131.131.82/tcp/4001/p2p/QmaCpDMGvV2BGHeYERUEnRQAwe3N8SzbUtfsmvsqQLuvuJ",
-    "/ip4/104.131.131.82/udp/4001/quic-v1/p2p/QmaCpDMGvV2BGHeYERUEnRQAwe3N8SzbUtfsmvsqQLuvuJ",
-    // saturn.i.ipfs.io
-    "/ip4/178.128.122.218/tcp/4001/p2p/QmbLHAnMoJPWSCR5Zhtx6BHJX9KiKNN6tpvbUcqanj75Nb",
-    "/ip4/178.128.122.218/udp/4001/quic-v1/p2p/QmbLHAnMoJPWSCR5Zhtx6BHJX9KiKNN6tpvbUcqanj75Nb",
-    // pluto.i.ipfs.io
-    "/ip4/139.178.68.217/tcp/4001/p2p/QmNnooDu7bfjPFoTZYxMNLWUQJyrVwtbZg5gBMjTezGAJN",
-    "/ip4/139.178.68.217/udp/4001/quic-v1/p2p/QmNnooDu7bfjPFoTZYxMNLWUQJyrVwtbZg5gBMjTezGAJN",
-    // neptune.i.ipfs.io
-    "/ip4/128.199.219.111/tcp/4001/p2p/QmQCU2EcMqAqQPR2i9bChDtGNJchTbq5TbXJJ16u19uLTa",
-    "/ip4/128.199.219.111/udp/4001/quic-v1/p2p/QmQCU2EcMqAqQPR2i9bChDtGNJchTbq5TbXJJ16u19uLTa",
+    "/ip4/5.255.111.175/tcp/4001/p2p/12D3KooWRL4ypPGLrACdGbF1eHRHfZv5iht4a2zaQda12FiEm1ZX",
+    "/ip4/5.255.111.175/udp/4001/quic-v1/p2p/12D3KooWRL4ypPGLrACdGbF1eHRHfZv5iht4a2zaQda12FiEm1ZX",
+    "/ip6/2a04:52c0:116:3293::1/tcp/4001/p2p/12D3KooWRL4ypPGLrACdGbF1eHRHfZv5iht4a2zaQda12FiEm1ZX",
+    "/ip6/2a04:52c0:116:3293::1/udp/4001/quic-v1/p2p/12D3KooWRL4ypPGLrACdGbF1eHRHfZv5iht4a2zaQda12FiEm1ZX",
 ];
 
 /// How often to check on the relay and the signaling entry

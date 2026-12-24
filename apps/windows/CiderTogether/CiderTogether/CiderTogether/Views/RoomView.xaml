@@ -105,11 +105,5 @@
 
             <ItemsRepeater x:Name="QueueList"/>
         </StackPanel>
-
-        <!-- Error Dialog -->
-        <ContentDialog x:Name="ErrorDialog"
-                       Title="Error"
-                       CloseButtonText="OK"
-                       DefaultButton="Close"/>
     </StackPanel>
 </Page>

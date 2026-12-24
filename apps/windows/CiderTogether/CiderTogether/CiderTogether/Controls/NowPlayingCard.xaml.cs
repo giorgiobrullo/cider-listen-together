@@ -31,6 +31,11 @@ public sealed partial class NowPlayingCard : UserControl
             Interval = TimeSpan.FromMilliseconds(250)
         };
         _progressTimer.Tick += ProgressTimer_Tick;
+        Unloaded += (_, _) =>
+        {
+            _appState.PropertyChanged -= AppState_PropertyChanged;
+            _progressTimer.Stop();
+        };
 
         // Initial update
         UpdateTrackInfo();
@@ -58,7 +63,7 @@ public sealed partial class NowPlayingCard : UserControl
         // If in room as listener, use room state's track from host
         if (_appState.IsInRoom && !_appState.IsHost)
         {
-            return _appState.RoomState?.currentTrack;
+            return _appState.RoomState?.CurrentTrack;
         }
         // Otherwise use local Cider playback
         return _appState.NowPlaying;
@@ -69,7 +74,7 @@ public sealed partial class NowPlayingCard : UserControl
         // If in room as listener, use room state's playback from host
         if (_appState.IsInRoom && !_appState.IsHost)
         {
-            return _appState.RoomState?.playback?.isPlaying ?? false;
+            return _appState.RoomState?.Playback?.IsPlaying ?? false;
         }
         // Otherwise use local state
         return _appState.IsPlaying;
@@ -78,12 +83,12 @@ public sealed partial class NowPlayingCard : UserControl
     private ulong GetDisplayPositionMs(TrackInfo track)
     {
         // If in room as listener, use room state's playback position from host
-        if (_appState.IsInRoom && !_appState.IsHost && _appState.RoomState?.playback != null)
+        if (_appState.IsInRoom && !_appState.IsHost && _appState.RoomState?.Playback != null)
         {
-            return _appState.RoomState.playback.positionMs;
+            return _appState.RoomState.Playback.PositionMs;
         }
         // Otherwise use track's position
-        return track.positionMs;
+        return track.PositionMs;
     }
 
     private void UpdateTrackInfo()
@@ -96,18 +101,18 @@ public sealed partial class NowPlayingCard : UserControl
             TrackInfoPanel.Visibility = Visibility.Visible;
             NoTrackPanel.Visibility = Visibility.Collapsed;
 
-            TrackNameText.Text = track.name;
-            ArtistNameText.Text = track.artist;
+            TrackNameText.Text = track.Name;
+            ArtistNameText.Text = track.Artist;
 
             // Update artwork only if URL changed
-            if (track.artworkUrl != _currentArtworkUrl)
+            if (track.ArtworkUrl != _currentArtworkUrl)
             {
-                _currentArtworkUrl = track.artworkUrl;
-                if (!string.IsNullOrEmpty(track.artworkUrl))
+                _currentArtworkUrl = track.ArtworkUrl;
+                if (!string.IsNullOrEmpty(track.ArtworkUrl))
                 {
                     try
                     {
-                        ArtworkImage.Source = new BitmapImage(new Uri(track.artworkUrl));
+                        ArtworkImage.Source = new BitmapImage(new Uri(track.ArtworkUrl));
                         PlaceholderIcon.Visibility = Visibility.Collapsed;
                     }
                     catch
@@ -159,7 +164,7 @@ public sealed partial class NowPlayingCard : UserControl
 
     private void UpdateProgress(TrackInfo track, ulong positionMs)
     {
-        var durationMs = track.durationMs;
+        var durationMs = track.DurationMs;
 
         // Calculate progress percentage
         double progress = durationMs > 0 ? (double)positionMs / durationMs * 100 : 0;
@@ -187,7 +192,7 @@ public sealed partial class NowPlayingCard : UserControl
         // Interpolate position
         var elapsed = DateTime.Now - _lastUpdateTime;
         var interpolatedPosition = _lastPositionMs + (ulong)elapsed.TotalMilliseconds;
-        var durationMs = track.durationMs;
+        var durationMs = track.DurationMs;
 
         // Clamp to duration
         interpolatedPosition = Math.Min(interpolatedPosition, durationMs);

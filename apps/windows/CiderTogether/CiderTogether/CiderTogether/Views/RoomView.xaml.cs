@@ -25,6 +25,7 @@ public sealed partial class RoomView : Page
 
         // Subscribe to state changes
         _appState.PropertyChanged += AppState_PropertyChanged;
+        Unloaded += (_, _) => _appState.PropertyChanged -= AppState_PropertyChanged;
 
         // Initial update
         UpdateUIState();
@@ -48,9 +49,6 @@ public sealed partial class RoomView : Page
                 case nameof(AppState.IsPlaying):
                     UpdatePlayPauseIcon();
                     break;
-                case nameof(AppState.ErrorMessage):
-                    ShowErrorIfNeeded();
-                    break;
             }
         });
     }
@@ -69,14 +67,14 @@ public sealed partial class RoomView : Page
         if (roomState == null) return;
 
         // Update room code
-        RoomCodeText.Text = FormatRoomCode(roomState.roomCode);
+        RoomCodeText.Text = FormatRoomCode(roomState.RoomCode);
 
         // Update participants
-        ParticipantsHeader.Text = $"Listening ({roomState.participants.Length})";
-        UpdateParticipantsList(roomState.participants);
+        ParticipantsHeader.Text = $"Listening ({roomState.Participants.Length})";
+        UpdateParticipantsList(roomState.Participants);
 
         // Update queue
-        UpdateQueueList(roomState.queue);
+        UpdateQueueList(roomState.Queue);
     }
 
     private void UpdateParticipantsList(Participant[] participants)
@@ -117,12 +115,12 @@ public sealed partial class RoomView : Page
         {
             Width = 22,
             Height = 22,
-            Fill = new SolidColorBrush(GetAvatarColor(participant.displayName))
+            Fill = new SolidColorBrush(GetAvatarColor(participant.DisplayName))
         };
 
         var initialsText = new TextBlock
         {
-            Text = GetInitials(participant.displayName),
+            Text = GetInitials(participant.DisplayName),
             FontSize = 9,
             FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
             Foreground = new SolidColorBrush(Colors.White),
@@ -137,7 +135,7 @@ public sealed partial class RoomView : Page
         // Name
         var nameText = new TextBlock
         {
-            Text = participant.displayName,
+            Text = participant.DisplayName,
             Style = (Style)Application.Current.Resources["CaptionTextBlockStyle"],
             VerticalAlignment = VerticalAlignment.Center,
             MaxLines = 1
@@ -145,7 +143,7 @@ public sealed partial class RoomView : Page
         stack.Children.Add(nameText);
 
         // Host badge
-        if (participant.isHost)
+        if (participant.IsHost)
         {
             var hostIcon = new FontIcon
             {
@@ -223,23 +221,13 @@ public sealed partial class RoomView : Page
         return code;
     }
 
-    private async void ShowErrorIfNeeded()
-    {
-        if (!string.IsNullOrEmpty(_appState.ErrorMessage))
-        {
-            ErrorDialog.Content = _appState.ErrorMessage;
-            await ErrorDialog.ShowAsync();
-            _appState.ErrorMessage = null;
-        }
-    }
-
     private async void CopyRoomCode_Click(object sender, RoutedEventArgs e)
     {
         var roomState = _appState.RoomState;
         if (roomState == null) return;
 
         var dataPackage = new DataPackage();
-        dataPackage.SetText(FormatRoomCode(roomState.roomCode));
+        dataPackage.SetText(FormatRoomCode(roomState.RoomCode));
         Clipboard.SetContent(dataPackage);
 
         // Show feedback
@@ -327,14 +315,14 @@ public sealed partial class RoomView : Page
             Background = (Brush)Application.Current.Resources["CardBackgroundFillColorDefaultBrush"]
         };
 
-        if (!string.IsNullOrEmpty(track.artworkUrl))
+        if (!string.IsNullOrEmpty(track.ArtworkUrl))
         {
             var artworkImage = new Image
             {
                 Width = 32,
                 Height = 32,
                 Stretch = Stretch.UniformToFill,
-                Source = new BitmapImage(new Uri(track.artworkUrl))
+                Source = new BitmapImage(new Uri(track.ArtworkUrl))
             };
             artworkBorder.Child = artworkImage;
         }
@@ -360,14 +348,14 @@ public sealed partial class RoomView : Page
         };
         infoStack.Children.Add(new TextBlock
         {
-            Text = track.name,
+            Text = track.Name,
             Style = (Style)Application.Current.Resources["CaptionTextBlockStyle"],
             MaxLines = 1,
             TextTrimming = TextTrimming.CharacterEllipsis
         });
         infoStack.Children.Add(new TextBlock
         {
-            Text = track.artist,
+            Text = track.Artist,
             Style = (Style)Application.Current.Resources["CaptionTextBlockStyle"],
             Opacity = 0.6,
             MaxLines = 1,
@@ -379,7 +367,7 @@ public sealed partial class RoomView : Page
         // Duration
         var duration = new TextBlock
         {
-            Text = FormatDuration(track.durationMs),
+            Text = FormatDuration(track.DurationMs),
             Style = (Style)Application.Current.Resources["CaptionTextBlockStyle"],
             Opacity = 0.6,
             VerticalAlignment = VerticalAlignment.Center

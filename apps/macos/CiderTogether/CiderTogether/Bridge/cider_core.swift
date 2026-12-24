@@ -39,6 +39,52 @@ fileprivate extension ForeignBytes {
     init(bufferPointer: UnsafeBufferPointer<UInt8>) {
         self.init(len: Int32(bufferPointer.count), data: bufferPointer.baseAddress)
     }
+
+    init(rawBufferPointer: UnsafeRawBufferPointer) {
+        self.init(
+            len: Int32(rawBufferPointer.count),
+            data: rawBufferPointer.baseAddress?.assumingMemoryBound(to: UInt8.self)
+        )
+    }
+}
+
+// Converter for `&[u8]` / `[ByRef] bytes` arguments.
+//
+// Conforms to `FfiConverter` so the compiler enforces the full converter
+// method set. Only the scope-bound `lower(_:_body:)` overload is sound —
+// zero-copy byte buffers only flow foreign -> Rust, and only in argument
+// position. The four protocol-witness methods (`lift`, `lower`, `read`,
+// `write`) `fatalError` at runtime if anyone reaches them.
+//
+// The scope-bound `lower` takes a closure because the `ForeignBytes`
+// pointer is only guaranteed valid for the duration of
+// `Data.withUnsafeBytes`. Callers must run the full FFI call inside
+// the closure body.
+fileprivate enum FfiConverterByRefBytes: FfiConverter {
+    typealias SwiftType = Data
+    typealias FfiType = ForeignBytes
+
+    static func lower<R>(_ value: Data, _ body: (ForeignBytes) throws -> R) rethrows -> R {
+        return try value.withUnsafeBytes { rawBuf in
+            try body(ForeignBytes(rawBufferPointer: rawBuf))
+        }
+    }
+
+    static func lower(_ value: Data) -> ForeignBytes {
+        fatalError("ByRef bytes cannot use the plain lower: returning ForeignBytes escapes the Data.withUnsafeBytes scope. Use the scope-bound lower(_:_body:) overload instead.")
+    }
+
+    static func lift(_ value: ForeignBytes) throws -> Data {
+        fatalError("ByRef bytes cannot be lifted: zero-copy &[u8] only flows foreign->Rust")
+    }
+
+    static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Data {
+        fatalError("ByRef bytes cannot be read from a buffer: zero-copy &[u8] is only supported in argument position, not nested in records/options/etc.")
+    }
+
+    static func write(_ value: Data, into buf: inout [UInt8]) {
+        fatalError("ByRef bytes cannot be written to a buffer: zero-copy &[u8] is only supported in argument position, not nested in records/options/etc.")
+    }
 }
 
 // For every type used in the interface, we provide helper methods for conveniently
@@ -493,7 +539,11 @@ fileprivate struct FfiConverterString: FfiConverter {
             return String()
         }
         let bytes = UnsafeBufferPointer<UInt8>(start: value.data!, count: Int(value.len))
-        return String(bytes: bytes, encoding: String.Encoding.utf8)!
+        // Use Swift's native UTF-8 decoder; `String(bytes:encoding:.utf8)` goes
+        // through Foundation's NSString and silently strips a leading U+FEFF BOM.
+        // Invalid UTF-8 substitutes U+FFFD instead of trapping (unreachable
+        // given Rust's `String` invariant).
+        return String(decoding: bytes, as: UTF8.self)
     }
 
     public static func lower(_ value: String) -> RustBuffer {
@@ -509,7 +559,8 @@ fileprivate struct FfiConverterString: FfiConverter {
 
     public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> String {
         let len: Int32 = try readInt(&buf)
-        return String(bytes: try readBytes(&buf, count: Int(len)), encoding: String.Encoding.utf8)!
+        // See `lift` above for why we avoid Foundation's NSString-backed decoder here.
+        return String(decoding: try readBytes(&buf, count: Int(len)), as: UTF8.self)
     }
 
     public static func write(_ value: String, into buf: inout [UInt8]) {
@@ -605,7 +656,7 @@ public protocol SessionProtocol: AnyObject, Sendable {
      * Set custom bootstrap/relay nodes
      * Must be called before creating/joining a room
      * Format: "/ip4/127.0.0.1/tcp/4001/p2p/PEER_ID" or "/ip4/YOUR_IP/tcp/4001/p2p/PEER_ID"
-     * If not set, uses default IPFS bootstrap nodes
+     * If not set, uses our own relay
      */
     func setBootstrapNodes(nodes: [String]) 
     
@@ -704,13 +755,19 @@ open class Session: SessionProtocol, @unchecked Sendable {
 public convenience init() {
     let handle =
         try! rustCall() {
-    uniffi_cider_core_fn_constructor_session_new($0
+        uniffiCallStatus in
+    uniffi_cider_core_fn_constructor_session_new(uniffiCallStatus
     )
 }
     self.init(unsafeFromHandle: handle)
 }
 
     deinit {
+        if handle == 0 {
+            // Mock objects have handle=0 don't try to free them
+            return
+        }
+
         try! rustCall { uniffi_cider_core_fn_free_session(handle, $0) }
     }
 
@@ -721,11 +778,12 @@ public convenience init() {
      * Broadcast current playback state to room (for host heartbeat)
      */
 open func broadcastPlayback(track: TrackInfo?, isPlaying: Bool, positionMs: UInt64)throws   {try rustCallWithError(FfiConverterTypeCoreError_lift) {
+        uniffiCallStatus in
     uniffi_cider_core_fn_method_session_broadcast_playback(
             self.uniffiCloneHandle(),
         FfiConverterOptionTypeTrackInfo.lower(track),
         FfiConverterBool.lower(isPlaying),
-        FfiConverterUInt64.lower(positionMs),$0
+        FfiConverterUInt64.lower(positionMs),uniffiCallStatus
     )
 }
 }
@@ -734,10 +792,11 @@ open func broadcastPlayback(track: TrackInfo?, isPlaying: Bool, positionMs: UInt
      * Broadcast track change to room (for host when track changes)
      */
 open func broadcastTrackChange(track: TrackInfo, positionMs: UInt64)throws   {try rustCallWithError(FfiConverterTypeCoreError_lift) {
+        uniffiCallStatus in
     uniffi_cider_core_fn_method_session_broadcast_track_change(
             self.uniffiCloneHandle(),
         FfiConverterTypeTrackInfo_lower(track),
-        FfiConverterUInt64.lower(positionMs),$0
+        FfiConverterUInt64.lower(positionMs),uniffiCallStatus
     )
 }
 }
@@ -746,8 +805,9 @@ open func broadcastTrackChange(track: TrackInfo, positionMs: UInt64)throws   {tr
      * Check if Cider is reachable
      */
 open func checkCiderConnection()throws   {try rustCallWithError(FfiConverterTypeCoreError_lift) {
+        uniffiCallStatus in
     uniffi_cider_core_fn_method_session_check_cider_connection(
-            self.uniffiCloneHandle(),$0
+            self.uniffiCloneHandle(),uniffiCallStatus
     )
 }
 }
@@ -757,9 +817,10 @@ open func checkCiderConnection()throws   {try rustCallWithError(FfiConverterType
      */
 open func createRoom(displayName: String)throws  -> String  {
     return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeCoreError_lift) {
+        uniffiCallStatus in
     uniffi_cider_core_fn_method_session_create_room(
             self.uniffiCloneHandle(),
-        FfiConverterString.lower(displayName),$0
+        FfiConverterString.lower(displayName),uniffiCallStatus
     )
 })
 }
@@ -769,8 +830,9 @@ open func createRoom(displayName: String)throws  -> String  {
      */
 open func getIsPlaying()throws  -> Bool  {
     return try  FfiConverterBool.lift(try rustCallWithError(FfiConverterTypeCoreError_lift) {
+        uniffiCallStatus in
     uniffi_cider_core_fn_method_session_get_is_playing(
-            self.uniffiCloneHandle(),$0
+            self.uniffiCloneHandle(),uniffiCallStatus
     )
 })
 }
@@ -780,8 +842,9 @@ open func getIsPlaying()throws  -> Bool  {
      */
 open func getNowPlaying()throws  -> TrackInfo?  {
     return try  FfiConverterOptionTypeTrackInfo.lift(try rustCallWithError(FfiConverterTypeCoreError_lift) {
+        uniffiCallStatus in
     uniffi_cider_core_fn_method_session_get_now_playing(
-            self.uniffiCloneHandle(),$0
+            self.uniffiCloneHandle(),uniffiCallStatus
     )
 })
 }
@@ -791,8 +854,9 @@ open func getNowPlaying()throws  -> TrackInfo?  {
      */
 open func getPlaybackState()throws  -> CurrentPlayback  {
     return try  FfiConverterTypeCurrentPlayback_lift(try rustCallWithError(FfiConverterTypeCoreError_lift) {
+        uniffiCallStatus in
     uniffi_cider_core_fn_method_session_get_playback_state(
-            self.uniffiCloneHandle(),$0
+            self.uniffiCloneHandle(),uniffiCallStatus
     )
 })
 }
@@ -802,8 +866,9 @@ open func getPlaybackState()throws  -> CurrentPlayback  {
      */
 open func getRoomState() -> RoomState?  {
     return try!  FfiConverterOptionTypeRoomState.lift(try! rustCall() {
+        uniffiCallStatus in
     uniffi_cider_core_fn_method_session_get_room_state(
-            self.uniffiCloneHandle(),$0
+            self.uniffiCloneHandle(),uniffiCallStatus
     )
 })
 }
@@ -813,8 +878,9 @@ open func getRoomState() -> RoomState?  {
      */
 open func isHost() -> Bool  {
     return try!  FfiConverterBool.lift(try! rustCall() {
+        uniffiCallStatus in
     uniffi_cider_core_fn_method_session_is_host(
-            self.uniffiCloneHandle(),$0
+            self.uniffiCloneHandle(),uniffiCallStatus
     )
 })
 }
@@ -824,8 +890,9 @@ open func isHost() -> Bool  {
      */
 open func isInRoom() -> Bool  {
     return try!  FfiConverterBool.lift(try! rustCall() {
+        uniffiCallStatus in
     uniffi_cider_core_fn_method_session_is_in_room(
-            self.uniffiCloneHandle(),$0
+            self.uniffiCloneHandle(),uniffiCallStatus
     )
 })
 }
@@ -834,10 +901,11 @@ open func isInRoom() -> Bool  {
      * Join an existing room
      */
 open func joinRoom(roomCode: String, displayName: String)throws   {try rustCallWithError(FfiConverterTypeCoreError_lift) {
+        uniffiCallStatus in
     uniffi_cider_core_fn_method_session_join_room(
             self.uniffiCloneHandle(),
         FfiConverterString.lower(roomCode),
-        FfiConverterString.lower(displayName),$0
+        FfiConverterString.lower(displayName),uniffiCallStatus
     )
 }
 }
@@ -846,8 +914,9 @@ open func joinRoom(roomCode: String, displayName: String)throws   {try rustCallW
      * Leave the current room
      */
 open func leaveRoom()throws   {try rustCallWithError(FfiConverterTypeCoreError_lift) {
+        uniffiCallStatus in
     uniffi_cider_core_fn_method_session_leave_room(
-            self.uniffiCloneHandle(),$0
+            self.uniffiCloneHandle(),uniffiCallStatus
     )
 }
 }
@@ -859,8 +928,9 @@ open func leaveRoom()throws   {try rustCallWithError(FfiConverterTypeCoreError_l
      */
 open func requestCiderToken()throws  -> String  {
     return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeCoreError_lift) {
+        uniffiCallStatus in
     uniffi_cider_core_fn_method_session_request_cider_token(
-            self.uniffiCloneHandle(),$0
+            self.uniffiCloneHandle(),uniffiCallStatus
     )
 })
 }
@@ -871,9 +941,10 @@ open func requestCiderToken()throws  -> String  {
      * If listener, sends a QueueAdd request to the host.
      */
 open func requestQueueAdd(songId: String)throws   {try rustCallWithError(FfiConverterTypeCoreError_lift) {
+        uniffiCallStatus in
     uniffi_cider_core_fn_method_session_request_queue_add(
             self.uniffiCloneHandle(),
-        FfiConverterString.lower(songId),$0
+        FfiConverterString.lower(songId),uniffiCallStatus
     )
 }
 }
@@ -882,12 +953,13 @@ open func requestQueueAdd(songId: String)throws   {try rustCallWithError(FfiConv
      * Set custom bootstrap/relay nodes
      * Must be called before creating/joining a room
      * Format: "/ip4/127.0.0.1/tcp/4001/p2p/PEER_ID" or "/ip4/YOUR_IP/tcp/4001/p2p/PEER_ID"
-     * If not set, uses default IPFS bootstrap nodes
+     * If not set, uses our own relay
      */
 open func setBootstrapNodes(nodes: [String])  {try! rustCall() {
+        uniffiCallStatus in
     uniffi_cider_core_fn_method_session_set_bootstrap_nodes(
             self.uniffiCloneHandle(),
-        FfiConverterSequenceString.lower(nodes),$0
+        FfiConverterSequenceString.lower(nodes),uniffiCallStatus
     )
 }
 }
@@ -896,9 +968,10 @@ open func setBootstrapNodes(nodes: [String])  {try! rustCall() {
      * Set the event callback
      */
 open func setCallback(callback: SessionCallback)  {try! rustCall() {
+        uniffiCallStatus in
     uniffi_cider_core_fn_method_session_set_callback(
             self.uniffiCloneHandle(),
-        FfiConverterCallbackInterfaceSessionCallback_lower(callback),$0
+        FfiConverterCallbackInterfaceSessionCallback_lower(callback),uniffiCallStatus
     )
 }
 }
@@ -907,9 +980,10 @@ open func setCallback(callback: SessionCallback)  {try! rustCall() {
      * Set the Cider API token
      */
 open func setCiderToken(token: String?)  {try! rustCall() {
+        uniffiCallStatus in
     uniffi_cider_core_fn_method_session_set_cider_token(
             self.uniffiCloneHandle(),
-        FfiConverterOptionString.lower(token),$0
+        FfiConverterOptionString.lower(token),uniffiCallStatus
     )
 }
 }
@@ -919,9 +993,10 @@ open func setCiderToken(token: String?)  {try! rustCall() {
      * Must be called before creating/joining a room
      */
 open func setSignalingUrl(url: String)  {try! rustCall() {
+        uniffiCallStatus in
     uniffi_cider_core_fn_method_session_set_signaling_url(
             self.uniffiCloneHandle(),
-        FfiConverterString.lower(url),$0
+        FfiConverterString.lower(url),uniffiCallStatus
     )
 }
 }
@@ -930,8 +1005,9 @@ open func setSignalingUrl(url: String)  {try! rustCall() {
      * Sync next command (host only)
      */
 open func syncNext()throws   {try rustCallWithError(FfiConverterTypeCoreError_lift) {
+        uniffiCallStatus in
     uniffi_cider_core_fn_method_session_sync_next(
-            self.uniffiCloneHandle(),$0
+            self.uniffiCloneHandle(),uniffiCallStatus
     )
 }
 }
@@ -940,8 +1016,9 @@ open func syncNext()throws   {try rustCallWithError(FfiConverterTypeCoreError_li
      * Sync pause command (host only)
      */
 open func syncPause()throws   {try rustCallWithError(FfiConverterTypeCoreError_lift) {
+        uniffiCallStatus in
     uniffi_cider_core_fn_method_session_sync_pause(
-            self.uniffiCloneHandle(),$0
+            self.uniffiCloneHandle(),uniffiCallStatus
     )
 }
 }
@@ -950,8 +1027,9 @@ open func syncPause()throws   {try rustCallWithError(FfiConverterTypeCoreError_l
      * Sync play command (host only)
      */
 open func syncPlay()throws   {try rustCallWithError(FfiConverterTypeCoreError_lift) {
+        uniffiCallStatus in
     uniffi_cider_core_fn_method_session_sync_play(
-            self.uniffiCloneHandle(),$0
+            self.uniffiCloneHandle(),uniffiCallStatus
     )
 }
 }
@@ -960,8 +1038,9 @@ open func syncPlay()throws   {try rustCallWithError(FfiConverterTypeCoreError_li
      * Sync previous command (host only)
      */
 open func syncPrevious()throws   {try rustCallWithError(FfiConverterTypeCoreError_lift) {
+        uniffiCallStatus in
     uniffi_cider_core_fn_method_session_sync_previous(
-            self.uniffiCloneHandle(),$0
+            self.uniffiCloneHandle(),uniffiCallStatus
     )
 }
 }
@@ -970,9 +1049,10 @@ open func syncPrevious()throws   {try rustCallWithError(FfiConverterTypeCoreErro
      * Sync seek command (host only)
      */
 open func syncSeek(positionMs: UInt64)throws   {try rustCallWithError(FfiConverterTypeCoreError_lift) {
+        uniffiCallStatus in
     uniffi_cider_core_fn_method_session_sync_seek(
             self.uniffiCloneHandle(),
-        FfiConverterUInt64.lower(positionMs),$0
+        FfiConverterUInt64.lower(positionMs),uniffiCallStatus
     )
 }
 }
@@ -981,9 +1061,10 @@ open func syncSeek(positionMs: UInt64)throws   {try rustCallWithError(FfiConvert
      * Transfer host to another peer
      */
 open func transferHost(peerId: String)throws   {try rustCallWithError(FfiConverterTypeCoreError_lift) {
+        uniffiCallStatus in
     uniffi_cider_core_fn_method_session_transfer_host(
             self.uniffiCloneHandle(),
-        FfiConverterString.lower(peerId),$0
+        FfiConverterString.lower(peerId),uniffiCallStatus
     )
 }
 }
@@ -1079,6 +1160,8 @@ public struct CalibrationSample: Equatable, Hashable {
     }
 
     
+
+    
 }
 
 #if compiler(>=6)
@@ -1138,6 +1221,8 @@ public struct CurrentPlayback: Equatable, Hashable {
     }
 
     
+
+    
 }
 
 #if compiler(>=6)
@@ -1193,6 +1278,8 @@ public struct Participant: Equatable, Hashable {
         self.displayName = displayName
         self.isHost = isHost
     }
+
+    
 
     
 }
@@ -1252,6 +1339,8 @@ public struct PlaybackState: Equatable, Hashable {
         self.positionMs = positionMs
         self.timestampMs = timestampMs
     }
+
+    
 
     
 }
@@ -1319,6 +1408,8 @@ public struct RoomState: Equatable, Hashable {
         self.playback = playback
         self.queue = queue
     }
+
+    
 
     
 }
@@ -1440,6 +1531,8 @@ public struct SyncStatus: Equatable, Hashable {
     }
 
     
+
+    
 }
 
 #if compiler(>=6)
@@ -1515,6 +1608,8 @@ public struct TrackInfo: Equatable, Hashable {
     }
 
     
+
+    
 }
 
 #if compiler(>=6)
@@ -1568,7 +1663,8 @@ public func FfiConverterTypeTrackInfo_lower(_ value: TrackInfo) -> RustBuffer {
 /**
  * Error types exposed via FFI
  */
-public enum CoreError: Swift.Error, Equatable, Hashable, Foundation.LocalizedError {
+public 
+enum CoreError: Swift.Error, Equatable, Hashable, Foundation.LocalizedError {
 
     
     
@@ -1581,6 +1677,8 @@ public enum CoreError: Swift.Error, Equatable, Hashable, Foundation.LocalizedErr
     case AlreadyInRoom
     case NotHost
     case JoinTimeout
+
+    
 
     
 
@@ -1719,9 +1817,8 @@ fileprivate struct UniffiCallbackInterfaceSessionCallback {
     // Create the VTable using a series of closures.
     // Swift automatically converts these into C callback functions.
     //
-    // This creates 1-element array, since this seems to be the only way to construct a const
-    // pointer that we can pass to the Rust code.
-    static let vtable: [UniffiVTableCallbackInterfaceSessionCallback] = [UniffiVTableCallbackInterfaceSessionCallback(
+    // Store the vtable directly.
+    static let vtable: UniffiVTableCallbackInterfaceSessionCallback = UniffiVTableCallbackInterfaceSessionCallback(
         uniffiFree: { (uniffiHandle: UInt64) -> () in
             do {
                 try FfiConverterCallbackInterfaceSessionCallback.handleMap.remove(handle: uniffiHandle)
@@ -1972,11 +2069,23 @@ fileprivate struct UniffiCallbackInterfaceSessionCallback {
                 writeReturn: writeReturn
             )
         }
-    )]
+    )
+
+    // Rust stores this pointer for future callback invocations, so it must live
+    // for the process lifetime (not just for the init function call).
+    //
+    // `nonisolated(unsafe)` is needed under Swift 6 strict concurrency.
+    // This is safe because the pointee is initialized once during static init
+    // and never mutated by either side of the FFI.  Its fields are C function pointers.
+    nonisolated(unsafe) static let vtablePtr: UnsafePointer<UniffiVTableCallbackInterfaceSessionCallback> = {
+        let ptr = UnsafeMutablePointer<UniffiVTableCallbackInterfaceSessionCallback>.allocate(capacity: 1)
+        ptr.initialize(to: vtable)
+        return UnsafePointer(ptr)
+    }()
 }
 
 private func uniffiCallbackInitSessionCallback() {
-    uniffi_cider_core_fn_init_callback_vtable_sessioncallback(UniffiCallbackInterfaceSessionCallback.vtable)
+    uniffi_cider_core_fn_init_callback_vtable_sessioncallback(UniffiCallbackInterfaceSessionCallback.vtablePtr)
 }
 
 // FfiConverter protocol for callback interfaces
@@ -2250,109 +2359,109 @@ private let initializationResult: InitializationResult = {
     if bindings_contract_version != scaffolding_contract_version {
         return InitializationResult.contractVersionMismatch
     }
-    if (uniffi_cider_core_checksum_method_session_broadcast_playback() != 49795) {
+    if (uniffi_cider_core_checksum_method_session_broadcast_playback() != 34959) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_cider_core_checksum_method_session_broadcast_track_change() != 36013) {
+    if (uniffi_cider_core_checksum_method_session_broadcast_track_change() != 34588) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_cider_core_checksum_method_session_check_cider_connection() != 54359) {
+    if (uniffi_cider_core_checksum_method_session_check_cider_connection() != 48068) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_cider_core_checksum_method_session_create_room() != 63668) {
+    if (uniffi_cider_core_checksum_method_session_create_room() != 54814) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_cider_core_checksum_method_session_get_is_playing() != 24018) {
+    if (uniffi_cider_core_checksum_method_session_get_is_playing() != 29947) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_cider_core_checksum_method_session_get_now_playing() != 24844) {
+    if (uniffi_cider_core_checksum_method_session_get_now_playing() != 19753) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_cider_core_checksum_method_session_get_playback_state() != 29211) {
+    if (uniffi_cider_core_checksum_method_session_get_playback_state() != 41280) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_cider_core_checksum_method_session_get_room_state() != 61756) {
+    if (uniffi_cider_core_checksum_method_session_get_room_state() != 12999) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_cider_core_checksum_method_session_is_host() != 23213) {
+    if (uniffi_cider_core_checksum_method_session_is_host() != 8895) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_cider_core_checksum_method_session_is_in_room() != 49720) {
+    if (uniffi_cider_core_checksum_method_session_is_in_room() != 27053) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_cider_core_checksum_method_session_join_room() != 19987) {
+    if (uniffi_cider_core_checksum_method_session_join_room() != 20094) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_cider_core_checksum_method_session_leave_room() != 60146) {
+    if (uniffi_cider_core_checksum_method_session_leave_room() != 14289) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_cider_core_checksum_method_session_request_cider_token() != 57436) {
+    if (uniffi_cider_core_checksum_method_session_request_cider_token() != 57951) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_cider_core_checksum_method_session_request_queue_add() != 28992) {
+    if (uniffi_cider_core_checksum_method_session_request_queue_add() != 15765) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_cider_core_checksum_method_session_set_bootstrap_nodes() != 19665) {
+    if (uniffi_cider_core_checksum_method_session_set_bootstrap_nodes() != 21530) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_cider_core_checksum_method_session_set_callback() != 55902) {
+    if (uniffi_cider_core_checksum_method_session_set_callback() != 35551) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_cider_core_checksum_method_session_set_cider_token() != 49915) {
+    if (uniffi_cider_core_checksum_method_session_set_cider_token() != 33569) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_cider_core_checksum_method_session_set_signaling_url() != 24584) {
+    if (uniffi_cider_core_checksum_method_session_set_signaling_url() != 6496) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_cider_core_checksum_method_session_sync_next() != 18357) {
+    if (uniffi_cider_core_checksum_method_session_sync_next() != 65376) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_cider_core_checksum_method_session_sync_pause() != 6232) {
+    if (uniffi_cider_core_checksum_method_session_sync_pause() != 35947) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_cider_core_checksum_method_session_sync_play() != 24935) {
+    if (uniffi_cider_core_checksum_method_session_sync_play() != 48847) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_cider_core_checksum_method_session_sync_previous() != 26314) {
+    if (uniffi_cider_core_checksum_method_session_sync_previous() != 39965) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_cider_core_checksum_method_session_sync_seek() != 54577) {
+    if (uniffi_cider_core_checksum_method_session_sync_seek() != 10862) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_cider_core_checksum_method_session_transfer_host() != 44133) {
+    if (uniffi_cider_core_checksum_method_session_transfer_host() != 49301) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_cider_core_checksum_constructor_session_new() != 7363) {
+    if (uniffi_cider_core_checksum_constructor_session_new() != 42323) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_cider_core_checksum_method_sessioncallback_on_room_state_changed() != 37933) {
+    if (uniffi_cider_core_checksum_method_sessioncallback_on_room_state_changed() != 50041) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_cider_core_checksum_method_sessioncallback_on_track_changed() != 7828) {
+    if (uniffi_cider_core_checksum_method_sessioncallback_on_track_changed() != 53680) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_cider_core_checksum_method_sessioncallback_on_playback_changed() != 28967) {
+    if (uniffi_cider_core_checksum_method_sessioncallback_on_playback_changed() != 58570) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_cider_core_checksum_method_sessioncallback_on_participant_joined() != 28402) {
+    if (uniffi_cider_core_checksum_method_sessioncallback_on_participant_joined() != 55608) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_cider_core_checksum_method_sessioncallback_on_participant_left() != 25130) {
+    if (uniffi_cider_core_checksum_method_sessioncallback_on_participant_left() != 33105) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_cider_core_checksum_method_sessioncallback_on_room_ended() != 12494) {
+    if (uniffi_cider_core_checksum_method_sessioncallback_on_room_ended() != 55480) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_cider_core_checksum_method_sessioncallback_on_error() != 33220) {
+    if (uniffi_cider_core_checksum_method_sessioncallback_on_error() != 37485) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_cider_core_checksum_method_sessioncallback_on_connected() != 25547) {
+    if (uniffi_cider_core_checksum_method_sessioncallback_on_connected() != 55657) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_cider_core_checksum_method_sessioncallback_on_disconnected() != 6877) {
+    if (uniffi_cider_core_checksum_method_sessioncallback_on_disconnected() != 55149) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_cider_core_checksum_method_sessioncallback_on_sync_status() != 16815) {
+    if (uniffi_cider_core_checksum_method_sessioncallback_on_sync_status() != 650) {
         return InitializationResult.apiChecksumMismatch
     }
 
