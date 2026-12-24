@@ -35,6 +35,23 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      # Fails right away if the signing secret is wrong or has expired
+      - name: Check the Azure login
+        shell: pwsh
+        run: |
+          $body = @{
+            client_id     = $env:AZURE_CLIENT_ID
+            client_secret = $env:AZURE_CLIENT_SECRET
+            scope         = 'https://codesigning.azure.net/.default'
+            grant_type    = 'client_credentials'
+          }
+          $url = "https://login.microsoftonline.com/$env:AZURE_TENANT_ID/oauth2/v2.0/token"
+          $response = Invoke-WebRequest -Method Post -Uri $url -Body $body -SkipHttpErrorCheck
+          if ($response.StatusCode -ne 200) {
+            throw ($response.Content | ConvertFrom-Json).error_description
+          }
+          Write-Host "Azure login works"
+
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
         with:
