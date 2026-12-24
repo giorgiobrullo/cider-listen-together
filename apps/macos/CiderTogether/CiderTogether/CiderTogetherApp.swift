@@ -14,7 +14,7 @@ struct CiderTogetherApp: App {
     private let updaterController = UpdaterController()
 
     var body: some Scene {
-        WindowGroup {
+        WindowGroup(id: "main") {
             ContentView()
                 .environmentObject(appState)
                 .frame(minWidth: 400, minHeight: 500)
@@ -45,6 +45,8 @@ struct CiderTogetherApp: App {
                     .disabled(!updaterController.canCheckForUpdates)
                 }
             }
+            // One window only, and ⌘N creates a room
+            CommandGroup(replacing: .newItem) {}
             // Room menu
             CommandMenu("Room") {
                 Button("Create Room") {
@@ -75,7 +77,8 @@ struct CiderTogetherApp: App {
                 Button("Leave Room") {
                     appState.leaveRoom()
                 }
-                .keyboardShortcut("w", modifiers: [.command])
+                // Not ⌘W, which closes the window
+                .keyboardShortcut("l", modifiers: [.command, .shift])
                 .disabled(!appState.isInRoom)
 
                 Divider()
@@ -108,7 +111,8 @@ struct CiderTogetherApp: App {
             MenuBarView()
                 .environmentObject(appState)
         } label: {
-            Image(systemName: "music.note.house.fill")
+            Image("MenuBarIcon")
+                .accessibilityLabel("Cider Together")
         }
         .menuBarExtraStyle(.window)
     }

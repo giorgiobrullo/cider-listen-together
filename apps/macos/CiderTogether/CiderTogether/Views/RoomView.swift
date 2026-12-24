@@ -161,6 +161,7 @@ struct PlaybackControlsView: View {
 }
 
 struct ParticipantsView: View {
+    @EnvironmentObject var appState: AppState
     let participants: [Participant]
 
     var body: some View {
@@ -172,7 +173,21 @@ struct ParticipantsView: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
                     ForEach(participants, id: \.peerId) { participant in
-                        ParticipantBadge(participant: participant)
+                        if appState.isHost && !participant.isHost {
+                            Menu {
+                                Button("Make Host") {
+                                    appState.transferHost(to: participant.peerId)
+                                }
+                            } label: {
+                                ParticipantBadge(participant: participant)
+                            }
+                            .menuStyle(.button)
+                            .buttonStyle(.plain)
+                            .menuIndicator(.hidden)
+                            .help("Click to make \(participant.displayName) the host")
+                        } else {
+                            ParticipantBadge(participant: participant)
+                        }
                     }
                 }
             }
@@ -222,9 +237,9 @@ struct ParticipantBadge: View {
     }
 
     private var avatarColor: Color {
-        // Generate consistent color from name
-        let hash = participant.displayName.hashValue
-        let hue = Double(abs(hash) % 360) / 360.0
+        // The same for everybody (Swift's own hash differs on every launch)
+        let hash = participant.displayName.utf8.reduce(UInt32(5381)) { $0 &* 33 &+ UInt32($1) }
+        let hue = Double(hash % 360) / 360.0
         return Color(hue: hue, saturation: 0.5, brightness: 0.6)
     }
 }
@@ -239,7 +254,7 @@ struct QueueView: View {
                 .foregroundColor(.secondary)
 
             VStack(spacing: 2) {
-                ForEach(Array(tracks.prefix(10).enumerated()), id: \.element.songId) { _, track in
+                ForEach(Array(tracks.prefix(10).enumerated()), id: \.offset) { _, track in
                     QueueTrackRow(track: track)
                 }
                 if tracks.count > 10 {

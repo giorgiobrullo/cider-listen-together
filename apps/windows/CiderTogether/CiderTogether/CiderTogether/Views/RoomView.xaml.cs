@@ -154,6 +154,18 @@ public sealed partial class RoomView : Page
             stack.Children.Add(hostIcon);
         }
 
+        // The host can hand the room over
+        if (_appState.IsHost && !participant.IsHost)
+        {
+            var makeHost = new MenuFlyoutItem { Text = "Make Host" };
+            makeHost.Click += (_, _) => _appState.TransferHost(participant.PeerId);
+            var menu = new MenuFlyout();
+            menu.Items.Add(makeHost);
+            border.ContextFlyout = menu;
+            border.Tapped += (_, _) => menu.ShowAt(border);
+            ToolTipService.SetToolTip(border, $"Click to make {participant.DisplayName} the host");
+        }
+
         border.Child = stack;
         return border;
     }
@@ -170,9 +182,11 @@ public sealed partial class RoomView : Page
 
     private static Windows.UI.Color GetAvatarColor(string name)
     {
-        // Generate consistent color from name hash
-        var hash = name.GetHashCode();
-        var hue = Math.Abs(hash) % 360;
+        // The same for everybody (GetHashCode differs on every launch)
+        uint hash = 5381;
+        foreach (var b in System.Text.Encoding.UTF8.GetBytes(name))
+            hash = unchecked(hash * 33 + b);
+        var hue = hash % 360;
 
         // Convert HSL to RGB (saturation=0.5, lightness=0.6)
         return HslToColor(hue, 0.5, 0.6);

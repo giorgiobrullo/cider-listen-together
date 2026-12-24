@@ -3,6 +3,7 @@ import SwiftUI
 struct MenuBarView: View {
     @EnvironmentObject var appState: AppState
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         VStack(spacing: 12) {
@@ -127,7 +128,7 @@ struct MenuBarView: View {
             VStack(spacing: 4) {
                 Button {
                     dismiss()
-                    appState.showMainWindow()
+                    appState.showMainWindow { openWindow(id: "main") }
                 } label: {
                     HStack {
                         Image(systemName: "arrow.up.left.and.arrow.down.right")

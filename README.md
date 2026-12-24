@@ -24,6 +24,7 @@ Listen to music together with friends using [Cider](https://cider.sh). One perso
 2. One person creates a room and shares the 8-character code
 3. Others join with the code
 4. The host controls playback, everyone stays in sync
+5. To hand over, the host clicks a listener and picks **Make Host**
 
 ## Building
 

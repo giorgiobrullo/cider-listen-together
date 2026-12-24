@@ -80,7 +80,7 @@ struct AboutView: View {
             }
 
             // Copyright
-            Text("© 2025 Giorgio Brullo")
+            Text("© 2026 Giorgio Brullo")
                 .font(.caption2)
                 .foregroundStyle(.secondary.opacity(0.7))
         }

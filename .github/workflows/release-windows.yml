@@ -9,6 +9,10 @@ on:
       version:
         description: 'Version to release (e.g., 1.0.0)'
         required: true
+      publish:
+        description: 'Publish the release (off: only build)'
+        type: boolean
+        default: false
 
 env:
   RUST_BACKTRACE: 1
@@ -92,7 +96,7 @@ jobs:
         shell: cmd
         run: |
           call "C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\Common7\Tools\VsDevCmd.bat"
-          set MSBuildSDKsPath=%DOTNET_ROOT%\sdk\10.0.101\Sdks
+          for /f %%v in ('dotnet --version') do set MSBuildSDKsPath=%DOTNET_ROOT%\sdk\%%v\Sdks
           cd apps\windows\CiderTogether\CiderTogether\CiderTogether
           msbuild CiderTogether.csproj -t:Restore,Build -p:Configuration=Release -p:Platform=${{ matrix.platform }} -p:GenerateAppxPackageOnBuild=true -p:AppxBundle=Never -p:UapAppxPackageBuildMode=SideloadOnly -p:AppxPackageSigningEnabled=false
 
@@ -152,6 +156,7 @@ jobs:
 
   release:
     needs: build-windows
+    if: github.event_name == 'push' || inputs.publish
     runs-on: ubuntu-latest
     permissions:
       contents: write

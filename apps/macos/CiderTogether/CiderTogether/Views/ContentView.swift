@@ -95,9 +95,9 @@ struct ContentView: View {
                 if appState.ciderConnected {
                     HStack(spacing: 4) {
                         Circle()
-                            .fill(Color.green)
+                            .fill(appState.ciderDisconnected ? Color.orange : Color.green)
                             .frame(width: 6, height: 6)
-                        Text("Connected")
+                        Text(appState.ciderDisconnected ? "Reconnecting" : "Connected")
                             .font(.caption2)
                             .foregroundColor(.secondary)
                     }

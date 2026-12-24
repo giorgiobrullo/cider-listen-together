@@ -174,6 +174,14 @@ struct ProgressBarView: View {
             interpolatedPosition = newValue
             lastUpdateTime = Date()
         }
+        // Same position, but the time before does not count
+        .onChange(of: isPlaying) {
+            lastUpdateTime = Date()
+        }
+        .onChange(of: durationMs) {
+            interpolatedPosition = positionMs
+            lastUpdateTime = Date()
+        }
         .onReceive(Timer.publish(every: 0.25, on: .main, in: .common).autoconnect()) { _ in
             guard isPlaying else { return }
             let elapsed = Date().timeIntervalSince(lastUpdateTime)

@@ -386,7 +386,8 @@ class AppState: ObservableObject {
         }
     }
 
-    func showMainWindow() {
+    /// - Parameter reopen: makes a new window if the user has closed it
+    func showMainWindow(reopen: (() -> Void)? = nil) {
         isInMenuBarMode = false
         // Defer window operations to avoid SwiftUI view update conflicts
         DispatchQueue.main.async {
@@ -395,20 +396,17 @@ class AppState: ObservableObject {
 
             // Small delay to let activation policy take effect
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
-                // Find and show the main window
-                for window in NSApp.windows {
-                    // Skip the menu bar panel and the smaller windows
-                    let others = ["About Cider Together", "Acknowledgments", "Debug Info"]
-                    if window.className == "NSStatusBarWindow" || !window.canBecomeMain || others.contains(window.title) {
-                        continue
-                    }
-                    // This is our main window - make it visible
-                    window.deminiaturize(nil)
-                    window.setIsVisible(true)
-                    window.makeKeyAndOrderFront(nil)
-                    NSApp.activate(ignoringOtherApps: true)
-                    return
+                // SwiftUI names the windows of the group with id "main" like this
+                let main = NSApp.windows.first {
+                    $0.identifier?.rawValue.hasPrefix("main-") == true
                 }
+                if let main {
+                    main.deminiaturize(nil)
+                    main.makeKeyAndOrderFront(nil)
+                } else {
+                    reopen?()
+                }
+                NSApp.activate(ignoringOtherApps: true)
             }
         }
     }

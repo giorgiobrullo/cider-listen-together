@@ -9,6 +9,10 @@ on:
       version:
         description: 'Version to release (e.g., 1.0.0)'
         required: true
+      publish:
+        description: 'Publish the release (off: only build)'
+        type: boolean
+        default: false
       changelog:
         description: 'Custom changelog (optional, one item per line)'
         required: false
@@ -215,10 +219,13 @@ jobs:
       - name: Generate changelog
         id: changelog
         run: |
-          # Use custom changelog if provided, otherwise generate from commits
+          # Use custom changelog if provided, then CHANGELOG.md, otherwise generate from commits
+          NOTES=$(awk -v v="## ${{ steps.version.outputs.version }}" '$0 == v {on=1; next} /^## / {on=0} on && /^- /' CHANGELOG.md)
           if [ -n "${{ github.event.inputs.changelog }}" ]; then
             echo "Using custom changelog"
             CHANGELOG=$(echo "${{ github.event.inputs.changelog }}" | sed 's/^/- /')
+          elif [ -n "$NOTES" ]; then
+            CHANGELOG="$NOTES"
           else
             # Find the previous tag
             PREV_TAG=$(git describe --tags --abbrev=0 HEAD^ 2>/dev/null || echo "")
@@ -309,6 +316,7 @@ jobs:
 
   release:
     needs: build-macos
+    if: github.event_name == 'push' || inputs.publish
     runs-on: ubuntu-latest
     permissions:
       contents: write
