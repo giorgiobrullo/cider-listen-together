@@ -48,6 +48,12 @@ jobs:
           $url = "https://login.microsoftonline.com/$env:AZURE_TENANT_ID/oauth2/v2.0/token"
           $response = Invoke-WebRequest -Method Post -Uri $url -Body $body -SkipHttpErrorCheck
           if ($response.StatusCode -ne 200) {
+            $secret = "$env:AZURE_CLIENT_SECRET"
+            $guid = [guid]::Empty
+            Write-Host "Secret is empty: $($secret.Trim() -eq '')"
+            Write-Host "Secret has spaces or line breaks: $($secret -match '\s')"
+            Write-Host "Secret looks like an ID, not a value: $([guid]::TryParse($secret.Trim(), [ref]$guid))"
+            Write-Host "Secret has the usual length of a value: $($secret.Trim().Length -eq 40)"
             throw ($response.Content | ConvertFrom-Json).error_description
           }
           Write-Host "Azure login works"
