@@ -6,7 +6,3 @@ members = ["cider-core", "relay-server"]
 version = "0.1.0"
 edition = "2021"
 license-file = "LICENSE"
-
-# Until cider-api 0.2.1 is on crates.io.
-[patch.crates-io]
-cider-api = { path = "../cider-api" }
