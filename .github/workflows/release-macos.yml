@@ -357,6 +357,8 @@ jobs:
             echo "## What's Changed"
             echo ""
             cat changelog.txt
+            echo ""
+            echo "[Install commands for macOS, Arch, Ubuntu, Debian and Fedora](https://github.com/giorgiobrullo/cider-listen-together#install)"
             echo "EOF"
           } >> $GITHUB_OUTPUT
 
