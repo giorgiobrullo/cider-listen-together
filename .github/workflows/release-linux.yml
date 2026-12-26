@@ -61,7 +61,7 @@ jobs:
           apps/linux/package.sh 0.0.1 target/release/cider-together old
           cp target/release/examples/https_check old/
           # Fails if the program needs the system's OpenSSL
-          ! ldd target/release/cider-together | grep -E 'libssl|libcrypto'
+          ! readelf -d target/release/cider-together | grep -E 'libssl|libcrypto'
 
       - name: Attest packages
         uses: actions/attest-build-provenance@v3
