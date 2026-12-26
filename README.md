@@ -5,6 +5,7 @@
 [![C#](https://img.shields.io/badge/C%23-512BD4?style=for-the-badge&logo=csharp&logoColor=white)](https://docs.microsoft.com/en-us/dotnet/csharp/)
 [![macOS](https://img.shields.io/badge/macOS-000000?style=for-the-badge&logo=apple&logoColor=white)](https://developer.apple.com/macos/)
 [![Windows](https://img.shields.io/badge/Windows-0078D4?style=for-the-badge&logo=windows&logoColor=white)](https://www.microsoft.com/windows)
+[![Linux](https://img.shields.io/badge/Linux-FCC624?style=for-the-badge&logo=linux&logoColor=black)](https://www.gtk.org/)
 [![libp2p](https://img.shields.io/badge/libp2p-469EA2?style=for-the-badge&logo=libp2p&logoColor=white)](https://libp2p.io/)
 [![Relay](https://img.shields.io/uptimerobot/status/m802156379-276a215c7896ece157c9a450?style=for-the-badge&label=Relay)](https://stats.uptimerobot.com/FvhdrIGkHE)
 
@@ -13,10 +14,8 @@ Listen to music together with friends using [Cider](https://cider.sh). One perso
 ## Features
 
 - **P2P Sync** - No server required, direct peer-to-peer connection via libp2p
-- **Cross-Platform** - Native apps for macOS (SwiftUI) and Windows (WinUI 3)
+- **Cross-Platform** - Native apps for macOS (SwiftUI), Windows (WinUI 3) and Linux (GTK 4)
 - **Real-time** - Sub-second synchronization
-
-> **Why no Linux?** Each app is built with native UI frameworks (SwiftUI, WinUI 3), and I don't use Linux personally. PRs welcome!
 
 ## How It Works
 
@@ -33,6 +32,7 @@ Listen to music together with friends using [Cider](https://cider.sh). One perso
 - [Rust](https://rustup.rs/) (1.70+)
 - Xcode 26+ (for macOS)
 - Visual Studio 2026 with .NET 10 and Windows App SDK (for Windows)
+- GTK 4.12+, libadwaita 1.5+ and OpenSSL, with their development files (for Linux)
 
 ### macOS
 
@@ -52,6 +52,18 @@ make windows
 
 # Open in Visual Studio
 start apps/windows/CiderTogether/CiderTogether.sln
+```
+
+### Linux
+
+```bash
+# Ubuntu 24.04+ or Debian 13+
+sudo apt install build-essential pkg-config libssl-dev libgtk-4-dev libadwaita-1-dev
+
+cargo run --release -p cider-together
+
+# Make a .deb, and a Flatpak if flatpak and org.gnome.Platform//51 are installed
+apps/linux/package.sh 1.4.0 target/release/cider-together dist
 ```
 
 ### Rebuild Core Library
@@ -77,7 +89,8 @@ cider-listen-together/
 │   │   └── ffi/             # uniffi bindings
 ├── apps/
 │   ├── macos/               # SwiftUI app
-│   └── windows/             # WinUI 3 app
+│   ├── windows/             # WinUI 3 app
+│   └── linux/               # GTK 4 app, uses the core directly
 ├── formal/                  # TLA+ model of the room protocol
 └── Makefile                 # Build commands
 ```

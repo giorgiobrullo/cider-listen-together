@@ -1,6 +1,8 @@
 [workspace]
 resolver = "2"
-members = ["cider-core", "relay-server"]
+members = ["cider-core", "relay-server", "apps/linux"]
+# The Linux app needs GTK, so it is only built when asked for
+default-members = ["cider-core", "relay-server"]
 
 [workspace.package]
 version = "0.1.0"

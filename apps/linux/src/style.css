@@ -1,0 +1,8 @@
+.artwork { border-radius: 12px; }
+.artwork-small { border-radius: 6px; }
+.artwork, .artwork-small { background: alpha(currentColor, 0.08); }
+.room-code { font-size: 1.35em; font-weight: 600; }
+.track-progress > trough, .track-progress > trough > progress { min-height: 4px; }
+.person { padding: 4px 12px 4px 6px; border-radius: 99px; background: alpha(currentColor, 0.08); }
+menubutton.person-menu > button { padding: 0; border-radius: 99px; min-height: 0; }
+menubutton.person-menu > button:hover .person { background: alpha(currentColor, 0.14); }

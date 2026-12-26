@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Listen Together
+GenericName=Shared Music Listening
+Comment=Listen to music together with friends using Cider
+Exec=cider-together
+Icon=io.github.giorgiobrullo.CiderTogether
+Terminal=false
+Categories=AudioVideo;Audio;GTK;
+Keywords=cider;music;sync;party;
+StartupNotify=true

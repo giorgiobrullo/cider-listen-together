@@ -1,0 +1,15 @@
+[package]
+name = "cider-together"
+version = "1.4.0"
+edition.workspace = true
+license-file.workspace = true
+description = "Listen to music together with friends using Cider"
+
+[dependencies]
+cider-core = { path = "../../cider-core" }
+adw = { package = "libadwaita", version = "0.8", features = ["v1_5"] }
+gtk = { package = "gtk4", version = "0.10", features = ["v4_12"] }
+async-channel = "2"
+reqwest = { version = "0.12", features = ["blocking"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

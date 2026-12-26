@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.4.0
+
+- new linux app, as a flatpak or a .deb for ubuntu 24.04+ and debian 13+
+
 ## 1.3.0
 
 - works with cider 4 and older versions

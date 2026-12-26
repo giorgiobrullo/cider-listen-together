@@ -1,0 +1,98 @@
+name: Release Linux
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version to release (e.g., 1.0.0)'
+        required: true
+      publish:
+        description: 'Publish the release (off: only build)'
+        type: boolean
+        default: false
+
+env:
+  VERSION: ${{ inputs.version || github.ref_name }}
+
+jobs:
+  build-linux:
+    # The oldest supported system: programs built here also run on newer ones
+    runs-on: ubuntu-24.04
+    permissions:
+      id-token: write
+      contents: read
+      attestations: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set version
+        run: |
+          version=${VERSION#v}
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          sed -i "s/^version = \".*\"/version = \"$version\"/" apps/linux/Cargo.toml
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libssl-dev libgtk-4-dev libadwaita-1-dev dpkg-dev flatpak
+          sudo flatpak remote-add --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
+          sudo flatpak install -y --noninteractive flathub org.gnome.Platform//51
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Test
+        run: cargo test --release -p cider-together
+
+      - name: Build
+        run: cargo build --release -p cider-together
+
+      - name: Package
+        run: apps/linux/package.sh "$VERSION" target/release/cider-together dist
+
+      - name: Attest packages
+        uses: actions/attest-build-provenance@v3
+        with:
+          subject-path: dist/*
+
+      - name: Upload packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: CiderTogether-linux-x64
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    needs: build-linux
+    if: github.event_name == 'push' || inputs.publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download packages
+        uses: actions/download-artifact@v4
+        with:
+          name: CiderTogether-linux-x64
+          path: dist
+
+      - name: Get version
+        run: echo "VERSION=${VERSION#v}" >> "$GITHUB_ENV"
+
+      - name: Create or update Release
+        uses: softprops/action-gh-release@v1
+        with:
+          tag_name: v${{ env.VERSION }}
+          name: v${{ env.VERSION }}
+          draft: false
+          prerelease: false
+          fail_on_unmatched_files: true
+          files: dist/*
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

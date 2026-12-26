@@ -1,0 +1,58 @@
+#!/bin/bash
+# Makes a .deb and a Flatpak from a release build.
+# Usage: package.sh <version> <binary> <output folder>
+set -euo pipefail
+
+version=$1
+binary=$(realpath "$2")
+mkdir -p "$3"
+out=$(realpath "$3")
+data=$(realpath "$(dirname "$0")")/data
+id=io.github.giorgiobrullo.CiderTogether
+runtime=${GNOME_RUNTIME:-51}
+arch=$(dpkg --print-architecture)
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+# Same files in both, below the given folder
+install_files() {
+  install -Dm755 "$binary" "$1/bin/cider-together"
+  install -Dm644 "$data/$id.desktop" "$1/share/applications/$id.desktop"
+  install -Dm644 "$data/$id.png" "$1/share/icons/hicolor/512x512/apps/$id.png"
+  mkdir -p "$1/share/metainfo"
+  sed "s/@VERSION@/$version/; s/@DATE@/$(date -u +%F)/" "$data/$id.metainfo.xml" \
+    > "$1/share/metainfo/$id.metainfo.xml"
+}
+
+# .deb, with the libraries the program was linked to as dependencies
+install_files "$work/deb/usr"
+mkdir -p "$work/debian" "$work/deb/DEBIAN"
+printf 'Source: cider-together\n\nPackage: cider-together\nArchitecture: any\n' > "$work/debian/control"
+depends=$(cd "$work" && dpkg-shlibdeps -O deb/usr/bin/cider-together | sed 's/^shlibs:Depends=//')
+cat > "$work/deb/DEBIAN/control" <<CONTROL
+Package: cider-together
+Version: $version
+Architecture: $arch
+Maintainer: Giorgio Brullo <giorgiobrullo@users.noreply.github.com>
+Installed-Size: $(du -sk "$work/deb/usr" | cut -f1)
+Depends: $depends, adwaita-icon-theme, librsvg2-common, ca-certificates
+Section: sound
+Priority: optional
+Homepage: https://github.com/giorgiobrullo/cider-listen-together
+Description: Listen to music together with friends using Cider
+ One person hosts a room, others join with a code, and everyone's music
+ stays in sync.
+CONTROL
+dpkg-deb --root-owner-group --build "$work/deb" "$out/cider-together_${version}_${arch}.deb"
+
+# Flatpak
+if command -v flatpak > /dev/null; then
+  flatpak build-init "$work/flatpak" "$id" org.gnome.Platform org.gnome.Platform "$runtime"
+  install_files "$work/flatpak/files"
+  flatpak build-finish "$work/flatpak" --command=cider-together \
+    --share=network --share=ipc --device=dri \
+    --socket=wayland --socket=fallback-x11
+  flatpak build-export "$work/repo" "$work/flatpak"
+  flatpak build-bundle "$work/repo" "$out/cider-together-${version}-$(uname -m).flatpak" "$id" \
+    --runtime-repo=https://flathub.org/repo/flathub.flatpakrepo
+fi

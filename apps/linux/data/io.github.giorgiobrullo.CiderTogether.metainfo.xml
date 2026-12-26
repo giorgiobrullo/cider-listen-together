@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.giorgiobrullo.CiderTogether</id>
+  <name>Listen Together</name>
+  <summary>Listen to music together with friends</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>LicenseRef-proprietary</project_license>
+  <developer id="io.github.giorgiobrullo">
+    <name>Giorgio Brullo</name>
+  </developer>
+  <description>
+    <p>One person hosts a room, others join with a code, and everyone's music stays in sync. Everyone needs Cider running with an Apple Music subscription.</p>
+  </description>
+  <launchable type="desktop-id">io.github.giorgiobrullo.CiderTogether.desktop</launchable>
+  <url type="homepage">https://github.com/giorgiobrullo/cider-listen-together</url>
+  <url type="bugtracker">https://github.com/giorgiobrullo/cider-listen-together/issues</url>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="@VERSION@" date="@DATE@"/>
+  </releases>
+</component>
