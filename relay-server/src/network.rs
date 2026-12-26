@@ -13,6 +13,7 @@ use std::collections::{HashMap, HashSet};
 use std::error::Error;
 use std::fs;
 use std::io::IsTerminal;
+use std::num::NonZeroU32;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -112,8 +113,21 @@ fn relay_config() -> relay::Config {
         max_circuits_per_peer: 64,
         max_circuit_duration: Duration::from_secs(24 * 60 * 60),
         max_circuit_bytes: 1 << 30,
+        reservation_rate_limiters: Vec::new(),
+        circuit_src_rate_limiters: Vec::new(),
         ..Default::default()
     }
+    // An app asks once per address of ours, so about ten times when it starts, and
+    // many people can share one IP address. By default that allowed 60 requests
+    // and then one a minute.
+    .reservation_rate_per_peer(per(120), Duration::from_secs(5))
+    .reservation_rate_per_ip(per(1200), Duration::from_secs(1))
+    .circuit_src_per_peer(per(120), Duration::from_secs(5))
+    .circuit_src_per_ip(per(1200), Duration::from_secs(1))
+}
+
+fn per(limit: u32) -> NonZeroU32 {
+    NonZeroU32::new(limit).expect("not zero")
 }
 
 /// Create and configure the swarm
