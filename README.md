@@ -17,6 +17,19 @@ Listen to music together with friends using [Cider](https://cider.sh). One perso
 - **Cross-Platform** - Native apps for macOS (SwiftUI), Windows (WinUI 3) and Linux (GTK 4)
 - **Real-time** - Sub-second synchronization
 
+## Install
+
+| System | Command |
+|---|---|
+| **macOS** 26+ | `brew install giorgiobrullo/tap/cider-together` |
+| **Arch**, Omarchy, CachyOS | `curl -fLo /tmp/cider-together.pkg.tar.zst https://github.com/giorgiobrullo/cider-listen-together/releases/latest/download/cider-together-x86_64.pkg.tar.zst && sudo pacman -U /tmp/cider-together.pkg.tar.zst` |
+| **Ubuntu** 24.04+, Linux Mint 22+, **Debian** 13+ | `wget -O /tmp/cider-together.deb https://github.com/giorgiobrullo/cider-listen-together/releases/latest/download/cider-together-amd64.deb && sudo apt install /tmp/cider-together.deb` |
+| **Fedora** and other Linux (Flatpak) | `curl -fLo /tmp/cider-together.flatpak https://github.com/giorgiobrullo/cider-listen-together/releases/latest/download/cider-together-x86_64.flatpak && flatpak install --user /tmp/cider-together.flatpak` |
+
+For Windows, or a `.dmg` for macOS, download from the [latest release](https://github.com/giorgiobrullo/cider-listen-together/releases/latest).
+
+The Linux app is new and needs a 64-bit Intel or AMD PC. To update it, run the same command again.
+
 ## How It Works
 
 1. Everyone needs [Cider](https://cider.sh) running with an Apple Music subscription
