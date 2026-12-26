@@ -18,7 +18,9 @@ trap 'rm -rf "$work"' EXIT
 install_files() {
   install -Dm755 "$binary" "$1/bin/cider-together"
   install -Dm644 "$data/$id.desktop" "$1/share/applications/$id.desktop"
-  install -Dm644 "$data/$id.png" "$1/share/icons/hicolor/512x512/apps/$id.png"
+  for size in 48 128 256 512; do
+    install -Dm644 "$data/icons/$size.png" "$1/share/icons/hicolor/${size}x$size/apps/$id.png"
+  done
   mkdir -p "$1/share/metainfo"
   sed "s/@VERSION@/$version/; s/@DATE@/$(date -u +%F)/" "$data/$id.metainfo.xml" \
     > "$1/share/metainfo/$id.metainfo.xml"
