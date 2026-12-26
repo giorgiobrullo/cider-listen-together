@@ -1,5 +1,5 @@
 #!/bin/bash
-# Makes a .deb and a Flatpak from a release build.
+# Makes a .deb, a package for Arch and a Flatpak from a release build.
 # Usage: package.sh <version> <binary> <output folder>
 set -euo pipefail
 
@@ -44,6 +44,8 @@ Description: Listen to music together with friends using Cider
  stays in sync.
 CONTROL
 dpkg-deb --root-owner-group --build "$work/deb" "$out/cider-together_${version}_${arch}.deb"
+
+"$(dirname "$0")/package-arch.sh" "$version" "$work/deb/usr" "$out"
 
 # Flatpak
 if command -v flatpak > /dev/null; then

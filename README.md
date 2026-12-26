@@ -13,7 +13,7 @@ Listen to music together with friends using [Cider](https://cider.sh). One perso
 
 ## Features
 
-- **P2P Sync** - No server required, direct peer-to-peer connection via libp2p
+- **P2P Sync** - Direct peer-to-peer connection via libp2p, or through a relay when routers block it
 - **Cross-Platform** - Native apps for macOS (SwiftUI), Windows (WinUI 3) and Linux (GTK 4)
 - **Real-time** - Sub-second synchronization
 
@@ -24,6 +24,10 @@ Listen to music together with friends using [Cider](https://cider.sh). One perso
 3. Others join with the code
 4. The host controls playback, everyone stays in sync
 5. To hand over, the host clicks a listener and picks **Make Host**
+
+## Privacy
+
+The relay sees the IP address of connected apps and which of them share a room. It counts people, rooms and app versions, and never logs or stores IP addresses, room codes, names or songs. Messages it passes on between two people are encrypted.
 
 ## Building
 
@@ -62,7 +66,7 @@ sudo apt install build-essential pkg-config libssl-dev libgtk-4-dev libadwaita-1
 
 cargo run --release -p cider-together
 
-# Make a .deb, and a Flatpak if flatpak and org.gnome.Platform//51 are installed
+# Make a .deb and an Arch package, and a Flatpak if flatpak and org.gnome.Platform//51 are installed
 apps/linux/package.sh 1.4.0 target/release/cider-together dist
 ```
 
@@ -180,6 +184,10 @@ The calibrator starts at 500ms offset and converges to the actual Cider buffer l
 ### Relay Server Architecture
 
 ![Relay Server Architecture](docs/diagrams/relay-server.svg)
+
+- Install it with [`deploy/install.sh`](relay-server/deploy/install.sh). Set `METRICS_ADDR` to a private address for Prometheus metrics at `/metrics`.
+- The apps only accept the relay whose ID is built in. Back up `keypair.bin`, a new key locks every app out.
+- `cargo run -p cider-core --example relay_check` connects two apps through the live relay.
 
 ### Key Files
 

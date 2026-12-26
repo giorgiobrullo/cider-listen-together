@@ -2,7 +2,7 @@
 
 ## 1.4.0
 
-- new linux app, as a flatpak or a .deb for ubuntu 24.04+ and debian 13+
+- new linux app, as a flatpak, a .deb for ubuntu 24.04+ and debian 13+, or an arch package
 
 ## 1.3.0
 

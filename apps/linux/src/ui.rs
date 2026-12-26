@@ -1113,8 +1113,9 @@ fn build(application: &adw::Application) -> Widgets {
         .icon_name(APP_ID)
         .default_width(400)
         .default_height(680)
-        .width_request(340)
-        .height_request(400)
+        // Tiling window managers make it as small as they like
+        .width_request(300)
+        .height_request(200)
         .content(&view)
         .build();
 
