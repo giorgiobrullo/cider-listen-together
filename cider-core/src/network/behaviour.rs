@@ -368,12 +368,12 @@ impl NetworkManager {
     /// Transport chain: TCP (for relay) -> QUIC (for direct) -> DNS -> Relay Client
     fn create_swarm(&self) -> Result<Swarm<CiderBehaviour>, NetworkError> {
         // Get bootstrap nodes from config (need to own them for the closure)
-        let bootstrap_nodes: Vec<String> = self
-            .config
-            .get_bootstrap_nodes()
-            .iter()
-            .map(|s| s.to_string())
-            .collect();
+        let bootstrap_nodes: Vec<String> = if self.config.enable_dht {
+            let nodes = self.config.get_bootstrap_nodes();
+            nodes.iter().map(|s| s.to_string()).collect()
+        } else {
+            Vec::new()
+        };
 
         let enable_mdns = self.config.enable_mdns;
 
