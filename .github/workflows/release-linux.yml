@@ -38,7 +38,7 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libssl-dev libgtk-4-dev libadwaita-1-dev dpkg-dev flatpak libarchive-tools zstd
+          sudo apt-get install -y libgtk-4-dev libadwaita-1-dev dpkg-dev flatpak appstream-compose libarchive-tools zstd
           sudo flatpak remote-add --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
           sudo flatpak install -y --noninteractive flathub org.gnome.Platform//51
 
@@ -52,13 +52,16 @@ jobs:
         run: cargo test --release -p cider-together
 
       - name: Build
-        run: cargo build --release -p cider-together
+        run: cargo build --release -p cider-together --bins --examples
 
       - name: Package
         run: |
           apps/linux/package.sh "$VERSION" target/release/cider-together dist
           # An older version, to test updating
           apps/linux/package.sh 0.0.1 target/release/cider-together old
+          cp target/release/examples/https_check old/
+          # Fails if the program needs the system's OpenSSL
+          ! ldd target/release/cider-together | grep -E 'libssl|libcrypto'
 
       - name: Attest packages
         uses: actions/attest-build-provenance@v3
@@ -81,6 +84,7 @@ jobs:
 
   # Install, update and start with the commands from the README
   test-install:
+    name: test ${{ matrix.image }}
     needs: build-linux
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -94,24 +98,28 @@ jobs:
             file: cider-together-x86_64.pkg.tar.zst
             version: pacman -Q cider-together
             start: cider-together
+            https: ./old/https_check
           - image: ubuntu:24.04
             prepare: apt-get update && apt-get install -y xvfb dbus
             install: apt install -y /tmp/cider-together.deb
             file: cider-together-amd64.deb
             version: dpkg-query -W cider-together
             start: cider-together
+            https: ./old/https_check
           - image: debian:13
             prepare: apt-get update && apt-get install -y xvfb dbus
             install: apt install -y /tmp/cider-together.deb
             file: cider-together-amd64.deb
             version: dpkg-query -W cider-together
             start: cider-together
+            https: ./old/https_check
           - image: fedora:latest
             prepare: dnf install -y flatpak xorg-x11-server-Xvfb dbus-daemon
             install: flatpak install --user -y /tmp/cider-together.flatpak
             file: cider-together-x86_64.flatpak
             version: flatpak info --user io.github.giorgiobrullo.CiderTogether
             start: flatpak run --user io.github.giorgiobrullo.CiderTogether
+            https: flatpak run --user --filesystem="$PWD/old" --command="$PWD/old/https_check" io.github.giorgiobrullo.CiderTogether
     container:
       image: ${{ matrix.image }}
       options: --privileged
@@ -155,6 +163,14 @@ jobs:
           DISPLAY=:9 timeout 10 dbus-run-session -- ${{ matrix.start }} || code=$?
           echo "exit code $code"
           [ "$code" = 124 ]
+
+      - name: HTTPS
+        if: always()
+        run: |
+          export XDG_RUNTIME_DIR=/tmp/run
+          mkdir -p -m 700 "$XDG_RUNTIME_DIR"
+          chmod +x old/https_check
+          dbus-run-session -- ${{ matrix.https }}
 
   release:
     needs: [build-linux, test-install]

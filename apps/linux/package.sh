@@ -54,6 +54,10 @@ dpkg-deb --root-owner-group --build "$work/deb" "$out/cider-together-$arch.deb"
 if command -v flatpak > /dev/null; then
   flatpak build-init "$work/flatpak" "$id" org.gnome.Platform org.gnome.Platform "$runtime"
   install_files "$work/flatpak/files"
+  # Name, version and icon for flatpak and the software centers
+  info="$work/flatpak/files/share/app-info"
+  appstreamcli compose --prefix=/ --origin="$id" --components="$id" --result-root="$work/flatpak/files" \
+    --data-dir="$info/xmls" --icons-dir="$info/icons/flatpak" "$work/flatpak/files"
   flatpak build-finish "$work/flatpak" --command=cider-together \
     --share=network --share=ipc --device=dri \
     --socket=wayland --socket=fallback-x11

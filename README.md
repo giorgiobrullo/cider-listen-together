@@ -36,7 +36,7 @@ The relay sees the IP address of connected apps and which of them share a room. 
 - [Rust](https://rustup.rs/) (1.70+)
 - Xcode 26+ (for macOS)
 - Visual Studio 2026 with .NET 10 and Windows App SDK (for Windows)
-- GTK 4.12+, libadwaita 1.5+ and OpenSSL, with their development files (for Linux)
+- GTK 4.12+ and libadwaita 1.5+, with their development files (for Linux)
 
 ### macOS
 
@@ -62,11 +62,11 @@ start apps/windows/CiderTogether/CiderTogether.sln
 
 ```bash
 # Ubuntu 24.04+ or Debian 13+
-sudo apt install build-essential pkg-config libssl-dev libgtk-4-dev libadwaita-1-dev
+sudo apt install build-essential pkg-config libgtk-4-dev libadwaita-1-dev
 
 cargo run --release -p cider-together
 
-# Make a .deb and an Arch package, and a Flatpak if flatpak and org.gnome.Platform//51 are installed
+# Make a .deb and an Arch package, and a Flatpak if flatpak, appstream-compose and org.gnome.Platform//51 are installed
 apps/linux/package.sh 1.4.0 target/release/cider-together dist
 ```
 

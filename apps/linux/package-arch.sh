@@ -23,7 +23,6 @@ arch = $arch
 license = LicenseRef-proprietary
 depend = gtk4
 depend = libadwaita
-depend = openssl
 depend = gcc-libs
 depend = ca-certificates
 depend = hicolor-icon-theme
