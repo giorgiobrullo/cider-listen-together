@@ -1,6 +1,6 @@
 [package]
 name = "cider-together"
-version = "1.4.0"
+version.workspace = true
 edition.workspace = true
 license-file.workspace = true
 description = "Listen to music together with friends using Cider"

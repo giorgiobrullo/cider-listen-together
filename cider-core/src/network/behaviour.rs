@@ -437,10 +437,15 @@ impl NetworkManager {
                 .map_err(|e| e.to_string())?;
 
                 // Identify config
-                let identify = identify::Behaviour::new(identify::Config::new(
-                    "/cider-together/1.0.0".into(),
-                    keypair.public(),
-                ));
+                let identify = identify::Behaviour::new(
+                    identify::Config::new("/cider-together/1.0.0".into(), keypair.public())
+                        // Lets the relay count versions
+                        .with_agent_version(format!(
+                            "cider-together/{} ({})",
+                            env!("CARGO_PKG_VERSION"),
+                            std::env::consts::OS
+                        )),
+                );
 
                 // Kademlia DHT for peer discovery
                 // Use IPFS protocol to leverage the public IPFS DHT network

@@ -15,7 +15,11 @@ ExecStart=/opt/cider-relay/cider-relay --no-dashboard
 # Environment variables for configuration
 Environment=TCP_PORT=4001
 Environment=QUIC_PORT=4001
-Environment=RUST_LOG=info
+Environment=RUST_LOG=error,cider_relay=info
+# The ID built into the apps. The relay does not start with another key.
+Environment=EXPECTED_PEER_ID=12D3KooWRL4ypPGLrACdGbF1eHRHfZv5iht4a2zaQda12FiEm1ZX
+# Numbers for Prometheus, set this to a private address to turn them on
+#Environment=METRICS_ADDR=127.0.0.1:9464
 
 # Working directory
 WorkingDirectory=/opt/cider-relay

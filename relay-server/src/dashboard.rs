@@ -2,6 +2,7 @@
 
 use crate::metrics::{LogLevel, Metrics, ServerStatus};
 use crate::network::{self, NetworkEvent};
+use crate::stats::Stats;
 use crossterm::{
     event::{self, Event, KeyCode, KeyEventKind},
     execute,
@@ -29,7 +30,10 @@ struct DashboardState {
 }
 
 /// Run the dashboard
-pub async fn run(metrics: Arc<RwLock<Metrics>>) -> Result<(), Box<dyn std::error::Error>> {
+pub async fn run(
+    metrics: Arc<RwLock<Metrics>>,
+    stats: Arc<RwLock<Stats>>,
+) -> Result<(), Box<dyn std::error::Error>> {
     // Setup terminal
     enable_raw_mode()?;
     let mut stdout = stdout();
@@ -43,7 +47,7 @@ pub async fn run(metrics: Arc<RwLock<Metrics>>) -> Result<(), Box<dyn std::error
     // Start network in background
     let metrics_for_network = Arc::clone(&metrics);
     tokio::spawn(async move {
-        if let Err(e) = network::run_with_dashboard(metrics_for_network, event_tx).await {
+        if let Err(e) = network::run_with_dashboard(metrics_for_network, stats, event_tx).await {
             eprintln!("Network error: {}", e);
         }
     });

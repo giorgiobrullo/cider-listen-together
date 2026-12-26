@@ -7,8 +7,10 @@
 //!   cargo run --release -- --no-dashboard  # Plain logging mode
 
 mod dashboard;
+mod exporter;
 mod metrics;
 mod network;
+mod stats;
 
 use std::sync::Arc;
 use parking_lot::RwLock;
@@ -21,11 +23,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Shared metrics state
     let metrics = Arc::new(RwLock::new(metrics::Metrics::new()));
 
+    let stats = Arc::new(RwLock::new(stats::Stats::default()));
+
     if use_dashboard {
         // Run with TUI dashboard
-        dashboard::run(metrics).await
+        dashboard::run(metrics, stats).await
     } else {
         // Run with plain logging
-        network::run_with_logging(metrics).await
+        network::run_with_logging(metrics, stats).await
     }
 }

@@ -5,6 +5,6 @@ members = ["cider-core", "relay-server", "apps/linux"]
 default-members = ["cider-core", "relay-server"]
 
 [workspace.package]
-version = "0.1.0"
+version = "1.4.0"
 edition = "2021"
 license-file = "LICENSE"
