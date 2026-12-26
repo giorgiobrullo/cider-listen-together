@@ -32,4 +32,4 @@ cd "$work"
 bsdtar --uid 0 --gid 0 --format=mtree --options='!all,use-set,type,uid,gid,mode,time,size,sha256,link' \
   -czf .MTREE .PKGINFO usr
 bsdtar --uid 0 --gid 0 -cf - .PKGINFO .MTREE usr \
-  | zstd -q -f -o "$out/cider-together-$version-1-$arch.pkg.tar.zst"
+  | zstd -q -f -o "$out/cider-together-$arch.pkg.tar.zst"

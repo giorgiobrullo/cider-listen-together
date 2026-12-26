@@ -1,6 +1,7 @@
 #!/bin/bash
 # Makes a .deb, a package for Arch and a Flatpak from a release build.
 # Usage: package.sh <version> <binary> <output folder>
+# No version in the file names, so that releases/latest/download/<name> keeps working.
 set -euo pipefail
 
 version=$1
@@ -45,7 +46,7 @@ Description: Listen to music together with friends using Cider
  One person hosts a room, others join with a code, and everyone's music
  stays in sync.
 CONTROL
-dpkg-deb --root-owner-group --build "$work/deb" "$out/cider-together_${version}_${arch}.deb"
+dpkg-deb --root-owner-group --build "$work/deb" "$out/cider-together-$arch.deb"
 
 "$(dirname "$0")/package-arch.sh" "$version" "$work/deb/usr" "$out"
 
@@ -57,6 +58,6 @@ if command -v flatpak > /dev/null; then
     --share=network --share=ipc --device=dri \
     --socket=wayland --socket=fallback-x11
   flatpak build-export "$work/repo" "$work/flatpak"
-  flatpak build-bundle "$work/repo" "$out/cider-together-${version}-$(uname -m).flatpak" "$id" \
+  flatpak build-bundle "$work/repo" "$out/cider-together-$(uname -m).flatpak" "$id" \
     --runtime-repo=https://flathub.org/repo/flathub.flatpakrepo
 fi

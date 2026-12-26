@@ -55,7 +55,10 @@ jobs:
         run: cargo build --release -p cider-together
 
       - name: Package
-        run: apps/linux/package.sh "$VERSION" target/release/cider-together dist
+        run: |
+          apps/linux/package.sh "$VERSION" target/release/cider-together dist
+          # An older version, to test updating
+          apps/linux/package.sh 0.0.1 target/release/cider-together old
 
       - name: Attest packages
         uses: actions/attest-build-provenance@v3
@@ -69,8 +72,92 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
-  release:
+      - name: Upload older packages for the install test
+        uses: actions/upload-artifact@v4
+        with:
+          name: old-packages
+          path: old/*
+          retention-days: 1
+
+  # Install, update and start with the commands from the README
+  test-install:
     needs: build-linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: archlinux:latest
+            prepare: pacman -Syu --noconfirm xorg-server-xvfb dbus
+            install: pacman -U --noconfirm /tmp/cider-together.pkg.tar.zst
+            file: cider-together-x86_64.pkg.tar.zst
+            version: pacman -Q cider-together
+            start: cider-together
+          - image: ubuntu:24.04
+            prepare: apt-get update && apt-get install -y xvfb dbus
+            install: apt install -y /tmp/cider-together.deb
+            file: cider-together-amd64.deb
+            version: dpkg-query -W cider-together
+            start: cider-together
+          - image: debian:13
+            prepare: apt-get update && apt-get install -y xvfb dbus
+            install: apt install -y /tmp/cider-together.deb
+            file: cider-together-amd64.deb
+            version: dpkg-query -W cider-together
+            start: cider-together
+          - image: fedora:latest
+            prepare: dnf install -y flatpak xorg-x11-server-Xvfb dbus-daemon
+            install: flatpak install --user -y /tmp/cider-together.flatpak
+            file: cider-together-x86_64.flatpak
+            version: flatpak info --user io.github.giorgiobrullo.CiderTogether
+            start: flatpak run --user io.github.giorgiobrullo.CiderTogether
+    container:
+      image: ${{ matrix.image }}
+      options: --privileged
+    env:
+      HOME: /root
+      FILE: ${{ matrix.file }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: CiderTogether-linux-x64
+          path: new
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: old-packages
+          path: old
+
+      - name: Prepare
+        run: ${{ matrix.prepare }}
+
+      - name: Install the older version
+        run: |
+          cp "old/$FILE" "/tmp/cider-together.${FILE#*.}"
+          ${{ matrix.install }}
+          ${{ matrix.version }} | grep -F 0.0.1
+
+      - name: Update
+        run: |
+          cp "new/$FILE" "/tmp/cider-together.${FILE#*.}"
+          ${{ matrix.install }}
+          ${{ matrix.version }} | grep -F "${VERSION#v}"
+
+      - name: Start
+        run: |
+          export XDG_RUNTIME_DIR=/tmp/run GDK_BACKEND=x11 GDK_DISABLE=vulkan GSK_RENDERER=cairo LIBGL_ALWAYS_SOFTWARE=1
+          mkdir -p -m 700 "$XDG_RUNTIME_DIR"
+          Xvfb :9 -screen 0 1280x800x24 &
+          sleep 2
+          # Still running after 10 seconds: timeout ends it with 124
+          code=0
+          DISPLAY=:9 timeout 10 dbus-run-session -- ${{ matrix.start }} || code=$?
+          echo "exit code $code"
+          [ "$code" = 124 ]
+
+  release:
+    needs: [build-linux, test-install]
     if: github.event_name == 'push' || inputs.publish
     runs-on: ubuntu-latest
     permissions:
